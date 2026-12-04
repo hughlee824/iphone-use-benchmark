@@ -1,0 +1,15 @@
+.local/
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+# Local sessions may contain private device data, even outside .local/.
+batch.json
+summary.json
+session.json
+events.jsonl
+event-times.jsonl
+evidence/
+prompt.txt
+final.txt
+stderr.log
