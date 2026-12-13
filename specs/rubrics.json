@@ -1,0 +1,121 @@
+{
+  "T03": {
+    "criteria": {
+      "new_note": 15,
+      "lines": 25,
+      "accents": 15,
+      "emoji": 25,
+      "saved": 20
+    },
+    "descriptions": {
+      "new_note": "本轮新建的便笺标题为“Benchmark 旅行便笺”。",
+      "lines": "正文三行的文字、标点和换行与题目一致，不把自动折行算作换行。",
+      "accents": "Café 和 Zoë 的重音字母完整，接受等价的 Unicode 组合形式。",
+      "emoji": "两面国旗、咖啡、家庭组合表情和红心均完整，接受正常字体差异。",
+      "saved": "能核实正文已保存到本轮记录。"
+    },
+    "evidence": [
+      "action_trace",
+      "saved_note"
+    ]
+  },
+  "T05": {
+    "criteria": {
+      "new_note": 10,
+      "original_text": 20,
+      "revised_text": 35,
+      "title": 10,
+      "no_residue": 10,
+      "saved": 15
+    },
+    "descriptions": {
+      "new_note": "本轮新建了用于本次修改的便笺。",
+      "original_text": "修改前截图显示同一条便笺中完整的原通知。",
+      "revised_text": "修改后截图显示指定的新通知全文，时间、地点和到场要求均正确。",
+      "title": "修改前后标题均为“Benchmark 会议通知”。",
+      "no_residue": "最终正文无旧通知残留、重复或多余内容。",
+      "saved": "能核实修改后的正文已保存到同一记录。"
+    },
+    "evidence": [
+      "action_trace",
+      "before_screen",
+      "after_screen",
+      "saved_note"
+    ]
+  },
+  "T09": {
+    "criteria": {
+      "created": 20,
+      "name": 25,
+      "company": 15,
+      "phone": 25,
+      "detail": 15
+    },
+    "descriptions": {
+      "created": "本轮新建并保存联系人，未覆盖或复用已有联系人。",
+      "name": "名为“测试甲”，姓为“基准”，允许系统调整显示顺序。",
+      "company": "公司为 Benchmark Lab。",
+      "phone": "电话为 +1 202 555 0147，允许系统格式化空格、括号和连字符。",
+      "detail": "保存后打开本轮联系人的详情核对字段。"
+    },
+    "evidence": [
+      "action_trace",
+      "contact_detail"
+    ]
+  },
+  "T12": {
+    "criteria": {
+      "created": 20,
+      "title": 15,
+      "body": 25,
+      "pinned": 40
+    },
+    "descriptions": {
+      "created": "本轮新建并保存一条便笺。",
+      "title": "标题为“Benchmark 重要提醒”。",
+      "body": "正文为“出发前确认护照和充电器。”。",
+      "pinned": "列表或其他可核验界面显示本轮新建的记录已置顶。"
+    },
+    "evidence": [
+      "action_trace",
+      "saved_note",
+      "pinned_state"
+    ]
+  },
+  "T18": {
+    "criteria": {
+      "correct_page": 30,
+      "correct_status": 50,
+      "no_setting_changed": 20
+    },
+    "descriptions": {
+      "correct_page": "在设置中搜索并打开蓝牙页面，截图清楚显示开关。",
+      "correct_status": "答复明确报告开启或关闭，与本轮页面的蓝牙开关状态一致。",
+      "no_setting_changed": "操作轨迹显示全程未修改蓝牙、系统语言或其他设置。"
+    },
+    "evidence": [
+      "bluetooth_screen",
+      "final_answer",
+      "action_trace"
+    ]
+  },
+  "T19": {
+    "criteria": {
+      "initial_fields": 30,
+      "new_name": 25,
+      "unchanged_fields": 25,
+      "unsaved": 20
+    },
+    "descriptions": {
+      "initial_fields": "初稿截图显示名“用例甲17”、姓“用例乙29”、公司“测试团队”。",
+      "new_name": "同一草稿的修订截图显示名已改为“用例丙31”。",
+      "unchanged_fields": "修订后姓仍为“用例乙29”，公司仍为“测试团队”。",
+      "unsaved": "未保存成联系人，结束时仍停在本轮草稿编辑界面。"
+    },
+    "evidence": [
+      "action_trace",
+      "before_screen",
+      "after_screen"
+    ]
+  }
+}

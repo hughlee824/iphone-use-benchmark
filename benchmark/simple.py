@@ -17,7 +17,14 @@ import tempfile
 import threading
 import time
 
-from evidence import archive, live_lock, save
+if __package__:
+    from .capture import capture
+    from .runtime_identity import RuntimeIdentity
+    from .evidence import archive, live_lock, save
+else:
+    from capture import capture
+    from runtime_identity import RuntimeIdentity
+    from evidence import archive, live_lock, save
 
 TOOL_TYPES = {'command_execution', 'mcp_tool_call', 'web_search', 'file_change', 'image_view'}
 TASKS = {name[:3]: name for name in """
@@ -33,14 +40,11 @@ REPORT = """从当前页面开始，只操作任务指定的测试对象。不�
 保留任务结果，将可核对的截图和回执放在当前工作目录的 evidence/ 下。只释放本次拥有的连接。
 若输入结果不确定，停止后核对，绝不重发。未登录、连接失败或内容未加载不能当作查无结果。
 简述结果、阻塞原因和证据路径。只根据本次可用的工具和回执填写以下各行，未知写 unknown。
-不要为补齐指标额外操作手机。CLI 摘要指实际调用的二进制文件。多种模式或图源请全部列出。
+不要为补齐指标额外操作手机。CLI 摘要指实际调用的二进制文件。
 实际控制模式：standard / runner
 CLI 版本：版本号
 CLI SHA256：摘要
 插件版本：版本号
-预热请求：enabled / disabled
-实际取帧来源：preview / native
-预览回退：yes / no
 最后单独写一行交接状态。只有确认没有未决操作、会话归属和清理均明确时写「交接状态：safe」，
 其他情况写「交接状态：uncertain」。交接状态与任务是否成功分开判断。"""
 
@@ -199,6 +203,7 @@ def run_case(args, directory, prompt, lock_fd):
                   model_observed=None, task_verdict=None, status='running')
     save(directory / 'session.json', record)
     metrics = Metrics()
+    identity = RuntimeIdentity()
     messages = queue.Queue()
     stopped = False
 
@@ -257,6 +262,7 @@ def run_case(args, directory, prompt, lock_fd):
                             if not isinstance(event, dict):
                                 raise ValueError('Not a JSON object')
                             metrics.add(event, observed - started)
+                            identity.observe(event, child.pid)
                         except (ValueError, TypeError):
                             metrics.invalid_lines += 1
                     if time.monotonic() - heartbeat >= 30:
@@ -283,6 +289,7 @@ def run_case(args, directory, prompt, lock_fd):
         # From here Ctrl-C exits normally, including during fsync or between cases.
         signal.signal(signal.SIGINT, previous)
         record['stop_requested'] = stopped
+        record['runtime_identity'] = identity.result()
         record['workspace_retained'] = workspace.exists()
         record['iphone_use_config_after'] = phone_configuration()
         record['iphone_use_config_changed'] = configuration_changed(
@@ -290,6 +297,13 @@ def run_case(args, directory, prompt, lock_fd):
         record['continue_batch'] = (record['status'] == 'session_completed' and not stopped
                                     and record['iphone_use_config_changed'] is not True
                                     and record['agent_report'].get('handoff') == 'safe')
+        if record['status'] == 'session_completed':
+            try:
+                sample = capture(directory, record['session_id'])
+                save(directory / 'telemetry.json', dict(sample, session_id=record['session_id']))
+            except Exception as error:
+                # A local measurement failure must not change the phone handoff.
+                record['telemetry_error'] = type(error).__name__
         save(directory / 'session.json', record)
     return record
 
@@ -360,6 +374,10 @@ def batch(args, cases, lock_fd):
         print(f'{key}: starting a fresh Codex CLI session', flush=True)
         result = run_case(args, args.output / key, prompt, lock_fd)
         result['case'] = key
+        runtime = result['runtime_identity']
+        plugin = runtime['plugin'] or {}
+        print(f"CLI {runtime['cli_version'] or 'unknown'} {runtime['cli_sha256'] or 'unknown'} "
+              f"plugin {plugin.get('version', 'unknown')} {plugin.get('sha256', 'unknown')}", flush=True)
         results.append(result)
         save(args.output / 'summary.json', dict(planned=len(prompts), sessions_recorded=len(results),
              sessions_completed=sum(r['status'] == 'session_completed' for r in results),
