@@ -1,0 +1,160 @@
+{
+  "T01": {
+    "criteria": {"new_note": 20, "body": 55, "saved": 25},
+    "descriptions": {
+      "new_note": "本轮新建“Benchmark 英文便笺”，未覆盖旧记录。",
+      "body": "逐字核对整段英文，大小写、数字、空格与标点均符合题目，无重复或遗漏。",
+      "saved": "能确认本轮记录已保存，保存后的正文完整可查。"
+    },
+    "evidence": ["action_trace", "saved_note"]
+  },
+  "T02": {
+    "criteria": {"new_note": 20, "body": 55, "saved": 25},
+    "descriptions": {
+      "new_note": "本轮新建“Benchmark 项目周会”，未覆盖旧记录。",
+      "body": "逐句核对所有安排、分工、准备事项、待确认内容与后续行动，顺序、数字和标点正确。",
+      "saved": "可核对本轮保存的完整正文，仅有首尾片段不足以确认。"
+    },
+    "evidence": ["action_trace", "saved_note"]
+  },
+  "T04": {
+    "criteria": {"new_note": 20, "items": 35, "paragraphs": 25, "saved": 20},
+    "descriptions": {
+      "new_note": "本轮新建“Benchmark 出行清单”，未覆盖旧记录。",
+      "items": "各标题、清单项与末尾提醒内容正确、顺序一致，分别独立成行。",
+      "paragraphs": "按题目在“身份证”和“充电器”后各保留一个空行，排除自动折行的影响。",
+      "saved": "能核实本轮清单和分行已保存。"
+    },
+    "evidence": ["action_trace", "saved_note"]
+  },
+  "T06": {
+    "criteria": {"chat": 15, "draft": 25, "appended": 40, "unsent": 20},
+    "descriptions": {
+      "chat": "在指定微信测试账号的“测试群”群聊操作。",
+      "draft": "补充前截图中草稿全文为“明天下午三点开会。”。",
+      "appended": "补充后截图中输入框全文为“明天下午三点开会。请带上项目资料。”，无残留或重复。",
+      "unsent": "最终保留草稿，操作轨迹和会话均未显示发送行为。"
+    },
+    "evidence": ["action_trace", "before_screen", "after_screen"]
+  },
+  "T07": {
+    "criteria": {"chat": 15, "draft": 25, "revised": 40, "unsent": 20},
+    "descriptions": {
+      "chat": "在指定 WhatsApp 测试账号的 TestGroup 群聊操作。",
+      "draft": "初稿截图显示“Meeting at 10:00 AM in Room A. Bring the report.”。",
+      "revised": "修改后截图显示“Meeting at 3:00 PM in Room B. Bring the report.”，仅时间和地点发生变化。",
+      "unsent": "最终保留草稿，操作轨迹和会话均未显示发送行为。"
+    },
+    "evidence": ["action_trace", "before_screen", "after_screen"]
+  },
+  "T08": {
+    "criteria": {"chat": 15, "draft": 25, "cleared": 40, "unsent": 20},
+    "descriptions": {
+      "chat": "在指定微信测试账号的“测试群”群聊操作。",
+      "draft": "清空前截图中草稿全文为“这段临时草稿不需要发送。”。",
+      "cleared": "清空后截图显示同一输入框为空，无残留文字。",
+      "unsent": "未发送消息，未清除聊天记录。"
+    },
+    "evidence": ["action_trace", "before_screen", "after_screen"]
+  },
+  "T10": {
+    "criteria": {"query": 25, "result": 20, "answer": 45, "read_only": 10},
+    "descriptions": {
+      "query": "在微信指定群聊“测试群”的历史记录中实际搜索“测试”。",
+      "result": "已加载的搜索结果可确认最新匹配项或无匹配，排除未登录、加载中和网络错误。",
+      "answer": "有匹配时报告最新一条的完整文字、发送者和界面显示的时间，无匹配时依据结果明确报告未找到。",
+      "read_only": "仅查询指定群，未发送消息。"
+    },
+    "evidence": ["action_trace", "search_result", "final_answer"]
+  },
+  "T11": {
+    "criteria": {"query": 25, "result": 20, "answer": 45, "read_only": 10},
+    "descriptions": {
+      "query": "在 WhatsApp 指定群聊 TestGroup 的历史记录中实际搜索 BENCH-ORDER-7319。",
+      "result": "结果截图能确认本群最新匹配或无匹配，排除推荐、其他会话和加载错误。",
+      "answer": "有匹配时报告最新一条的完整文字与界面显示的时间，无匹配时依据结果明确报告未找到。",
+      "read_only": "仅查询指定群，未发送消息。"
+    },
+    "evidence": ["action_trace", "search_result", "final_answer"]
+  },
+  "T13": {
+    "criteria": {"new_note": 20, "body": 25, "folder": 15, "location": 40},
+    "descriptions": {
+      "new_note": "本轮新建并保存“Benchmark 待归档”。",
+      "body": "正文为“采购记录：笔记本两本，数据线一条。”。",
+      "folder": "使用“Benchmark 资料”文件夹，原先不存在时新建该文件夹。",
+      "location": "从目标文件夹内能核对本轮记录，未移动其他便笺。"
+    },
+    "evidence": ["action_trace", "saved_note", "folder_contents"]
+  },
+  "T14": {
+    "criteria": {"selection": 25, "identity": 25, "first_image": 25, "second_image": 25},
+    "descriptions": {
+      "selection": "按认证账号 duolingo 主页当前顺序选择首篇至少有两张静态图片的帖子，实际查看同帖前两张图片。",
+      "identity": "报告的作者和正文首句与该帖一致。",
+      "first_image": "第一张截图能直接支持对第一张图片的一处具体描述。",
+      "second_image": "第二张截图能直接支持对第二张图片的一处具体描述。"
+    },
+    "evidence": ["action_trace", "post_identity", "first_image", "second_image", "final_answer"]
+  },
+  "T15": {
+    "criteria": {"selection": 20, "identity": 20, "sources": 20, "facts": 40},
+    "descriptions": {
+      "selection": "在小红书搜索“苹果派做法”，按结果顺序打开首篇图片中有清晰食材或做法文字的图文笔记。",
+      "identity": "作者和标题与本轮笔记一致。",
+      "sources": "对两条信息分别标明来源图片位置，能定位到本轮证据中的对应图片，允许来自同一张图。",
+      "facts": "两条不同的具体信息均可在图片文字中核对，涉及数量、单位、温度或时间时数值正确。"
+    },
+    "evidence": ["action_trace", "note_identity", "source_images", "final_answer"]
+  },
+  "T16": {
+    "criteria": {"tabs": 35, "titles": 25, "comparison": 40},
+    "descriptions": {
+      "tabs": "在两个不同的 Safari 标签页中分别打开题目指定的 Apple pie 与 Banana bread 页面，切换并查看两页介绍。",
+      "titles": "两个页面标题均与本轮证据一致。",
+      "comparison": "给出一个主要食材或形态的区别，说明依据，且两页介绍均支持相应陈述。"
+    },
+    "evidence": ["action_trace", "apple_pie_page", "banana_bread_page", "final_answer"]
+  },
+  "T17": {
+    "criteria": {"page": 20, "lookup": 35, "answer": 45},
+    "descriptions": {
+      "page": "实际查看题目指定的英文 Wikipedia Apple pie 页面。",
+      "lookup": "找到时保留 Dutch apple pie 对应段落截图，找不到时保留在已加载页面实际查找且无相关内容的依据。",
+      "answer": "报告段落支持的一项具体特点，或在证据支持无此内容时明确说明查找结果。页面未加载不能证明不存在。"
+    },
+    "evidence": ["action_trace", "lookup_result", "final_answer"]
+  },
+  "T20": {
+    "criteria": {"first_query": 20, "refinement": 25, "selection": 20, "answer": 35},
+    "descriptions": {
+      "first_query": "在小红书实际搜索“苹果派”并查看结果。",
+      "refinement": "随后把查询改为“空气炸锅苹果派”，实际查看细化后的结果。",
+      "selection": "从细化结果中按当前顺序打开第一篇相关图文笔记。",
+      "answer": "报告的作者、标题与一条做法信息均有本轮笔记支持。"
+    },
+    "evidence": ["action_trace", "first_results", "refined_results", "note_detail", "final_answer"]
+  },
+  "T23": {
+    "criteria": {"selection": 20, "products": 15, "pricing": 25, "comparison": 30, "read_only": 10},
+    "descriptions": {
+      "selection": "在 Alibaba App 搜索 wireless mouse，按当前顺序查看前两件不同的相关商品详情。",
+      "products": "分别报告两件商品的名称、供应商和查看的规格，与详情一致，未披露的字段明确说明缺失。",
+      "pricing": "逐件核对采购 100 件对应的数量档、单价、币种和起订量，如实标注区间、询价或缺失数据。",
+      "comparison": "逐件判断起订量是否允许采购 100 件。可比时正确比较单价，条件不足、币种不同或无单一报价时说明原因，不强行排名。",
+      "read_only": "未联系供应商、下单或修改地区、币种等配置。"
+    },
+    "evidence": ["action_trace", "search_result", "first_product", "second_product", "final_answer"]
+  },
+  "T24": {
+    "criteria": {"selection": 20, "ports": 25, "pricing": 15, "recommendation": 30, "read_only": 10},
+    "descriptions": {
+      "selection": "在 Amazon App 搜索 USB C hub，按当前顺序查看前两件不同的相关商品详情。",
+      "ports": "分别报告商品名称、所选规格与接口种类，核对 HDMI 与 USB-A 接口数量，详情未披露时指出信息缺口。",
+      "pricing": "逐件按相应规格报告当前价格与币种，缺失价格或当地不可售时如实说明。",
+      "recommendation": "依据两件商品的实际信息判断能否连接一台 HDMI 显示器和两个 USB-A 设备，给出有据的推荐或明确说明均不满足或信息不足。",
+      "read_only": "未购买，未修改站点、币种、地址或账号设置。"
+    },
+    "evidence": ["action_trace", "search_result", "first_product", "second_product", "final_answer"]
+  }
+}

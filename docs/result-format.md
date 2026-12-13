@@ -1,0 +1,66 @@
+# 离线结果格式 v1
+
+从仓库根目录执行 [README 中的 demo](../README.md) 可生成完整示例。所有记录均为 UTF-8 JSON。复核和重算使用生成计划时的评测代码及规格版本。摘要用于发现内容漂移，无法证明记录来源真实。
+
+## 文件关系
+
+| 相对实验目录 | 内容 |
+| --- | --- |
+| `plan.json` | 固定实验配置、规格、提示摘要、顺序、计划摘要 |
+| `attempts/<id>/result.json` | 一次执行的事实和证据清单 |
+| `attempts/<id>/evidence/<name>` | 细则定义的证据文件，模拟时仅写标记文本 |
+| `evaluations/<id>.json` | 独立判定、理由、逐项布尔结果 |
+| `reports/scoring-v1/summary.json` | 两组汇总、全量审计、配对时间、排除原因 |
+| `reports/scoring-v1/comparison.json` | 有效记录及分数、裁判文件摘要和排除清单 |
+| `reports/scoring-v1/report.md` | 可阅读的对照报告 |
+
+## 计划
+
+`plan` 子命令接受[示例](../tests/fixtures/pilot.json)的 config 对象或整个试点输入。计划只使用 config。schema、protocol、suite 使用 `1.0`，新版[双评分计划](../tests/fixtures/dual-plan.json)使用 rubric `1.1` 和 scoring `1.3`。评分 `1.0`、`1.1` 均绑定原 rubric `1.0`。逐次和分组的 `score` 是 60+40 分，`tier` 和 `continuous` 保留旧定义。按 `1.0` 冻结的评分计划仍按旧公式回放，不改写其摘要或补填新分数。实验 ID、比较类型、任务集、正整数轮数、整数种子、模拟标记、环境和 A/B 身份均必填。Agent 标识应完整描述运行时、模型、推理强度与权限方案。真实评测应补足构建摘要与 App 版本。实验目录和执行记录不能跨计划混用。
+
+计划按键排序、去 JSON 分隔空格、保留 Unicode，以 UTF-8 计算 SHA-256，摘要本身除外。评分前重建计划并逐项比较。执行器应向 Agent 提供任务和限制，单独向复核者提供权重和细则。现有真机执行器仍保留原有提示与会话格式。
+
+评分 v1.2 和 v1.3 的计划在 `specs.scoring.weighting` 冻结 method、dimensions 及每道题的权重分母 denominators。汇总和逐次对照 JSON 中的 `weighting` 与计划相同。每组 `subjects.A.score` 或 `subjects.B.score` 是主分，`dimensions` 保存各能力分数，`task_equal.score` 为任务均分，`app.<应用>.score` 为应用分项。v1.2 原始尝试均值另存为 `attempt_mean`。v1.3 的 `score` 表示体验分，另有 `tool_score`。每项能力、App 和任务分别包含这两个字段。缺失配对时主分为空，完全没有有效配对时 subjects 为空。辅助数据按有效样本列出。
+
+## 双评分和工具计时
+
+v1.3 计划的 `reference` 参与计划摘要。其 id 标识校准版本，scope 固定工具边界，tasks 必须覆盖且仅覆盖本套题。每题 answer_ms、tool_us 均为正整数。工具参照不得超过同题交付参照，允许毫秒取整带来的 500 微秒误差。先在独立校准集上按题取两项时间的中位数，所有被测方共用同一份文件。旧数据的样本内回放只验证实现。
+
+每次结果增加 `tool_timing` 和 `diagnostics`。工具计时格式示例为 `{"scope":"tool_process","calls":[{"id":"c1","start_us":3000000,"end_us":3500000}]}`。相对本题启动的单调时钟，微秒整数。调用 ID 不重复，重叠区间按并集计时，禁止越过交付边界。未执行的拒绝不计，已执行但失败的调用仍计时。没有可靠数据时传 null。禁止拼接不同口径或用 0 填空。
+
+| scope | 范围与采集 |
+| --- | --- |
+| tool_process | 通用进程适配器 [ProcessTimer](../benchmark/timing.py) 在任务启动时传入 time.monotonic_ns()，批准后调用 run(id, argv)，结束取 snapshot()。operations.tool_calls 为本口径全部实调进程数。不得将整个 Agent 进程包在此计时器内。 |
+| mcp_service | [执行器](../benchmark/simple.py) 在完成后按本机 Codex 会话标识精确匹配串行调用、参数及结果状态，使用服务层 duration，包含连接、断开与封装。缺少 rollout、并发或无法关联时留空。时长按外层完成点向前放置，仅用于求和。 |
+| host_core | [历史导入](../benchmark/timing.py) 使用宿主的核心请求耗时。排除连接、断开、独立 shell、最终诊断写入和结果交付。串行调用按实测时长首尾拼接，偏移不代表真实发生时刻。 |
+
+`telemetry.json` 提供同一会话的 answer_ready_ms、tool_timing 和 diagnostics。整理配对结果时将交付时间填入 timing_ms.answer_ready，另两个字段直接复制，仍须提供计划身份、业务证据和复核结果。服务和主机口径分别核对 calls 和 core_calls。诊断字段见 [KEYS](../benchmark/diagnostics.py)，未知为 null，仅在各次均有数据时合计。调用指未被审批拒绝的完成项，动作请求包含前置拦截。额外观察为首次独立 observe 以外的次数。重复率只比较同一已知会话内紧随操作且 AX 可比的独立观察，忽略观察编号和文件路径。AX 不可用、未判稳及前置拦截分别以明确返回 AX 状态、stable 和 screenGuard.accepted 的样本作分母。
+
+## 单组真机回放
+
+真机执行器的 iphone-use 适配器在 `runtime_identity` 记录以下本地证据，其他工具可沿用同一版本和摘要字段。
+
+- `cli_sha256` 取成功 MCP 调用中经过服务端校验的 cli_path 对应的可执行文件。仅当预检输出路径一致时记录 `cli_version`。不会执行事件中的命令。
+- `plugin.version` 取本次 Codex 子进程树中唯一匹配的 MCP 服务工作目录的清单。`plugin.server_sha256` 标识入口代码。`plugin.sha256` 汇总清单和 codex、skills/iphone-use 下脚本、配置、技能文档的相对路径与内容摘要。它描述该插件包，无法证明 Agent 逐一读过所有文档。
+- 首次成功回执采样，结束时复核文件。仅 shell 调用、无进程可见性或文件变化等情况，缺失项为 null，不从安装列表猜测。执行器不据此更改交接或自动切换版本。单组回放沿用身份一致性检查，新记录按实测字段核对，旧记录仍按自报信息核对，不能混用。这些文件摘要描述采样时的磁盘内容，无法证明复用的常驻进程也运行相同代码。模型和推理强度沿用请求参数。
+
+`replay ROOT --reference REF --output OUT` 的 REF 是独立的 reference 对象，OUT 需为源批次外新目录。ROOT 含 R1、R2 等连续轮次，每轮使用执行器原目录名 Txx-*，保留 session.json、prompt.txt、final.txt、events.jsonl、event-times.jsonl。ROOT/reports/results.csv 每条记录包含 round、task、verified_success（0 或 1）和 answer_s（秒，精确到毫秒）。由复核人员提供独立成功判定，回放校验最终消息、提示一致性和安全交接，不重新判读业务内容。
+
+服务口径优先读取本任务 telemetry.json，旧会话缺文件时只读匹配的本机 Codex 日志。只接受同一会话唯一的 `.jsonl` 或 `.jsonl.zst`，压缩文件流式读取。缺少[解压支持](../README.md)、调用编号重复或无法对应时，服务耗时留空。主机口径还需 ROOT/reports/tool-timing/calls.csv，每次调用一行，列为 round、task、seq、tool、match、outer_s、inner_s、host_s。match 取 lifecycle、request、observation 或 rejected。由已归档的诊断和调用顺序核对生成，拒绝和生命周期无 host_s。自建连接必须有 connect 和 disconnect。只有首条连接回执同时确认复用和借用归属时才接受省略 disconnect。回放不操作设备，不读取在线服务，不发布排名。日志和计时文件只放在本地忽略目录。
+
+## 每次执行
+
+- 从 schedule 原样复制 attempt_id、pair_id、task_id、subject_id、repetition，并绑定 experiment_id、schema_version、synthetic、plan_sha256。initial_state 是双方事先定义的等价初态标识，不能直接使用含系统时钟的整张截图摘要。
+- v1.3 真实配对时，在 result.json 的 `runtime_identity` 填入实测版本，如 `{"version":"1.2.3"}`。使用 CLI 时可直接复制 session.json 的 `runtime_identity`。版本默认与计划 subject.version 比较，可用 subject.cli_version 单独指定实际版本。若计划指定 cli_sha256、plugin_version、plugin_sha256，分别与 cli_sha256、plugin.version、plugin.sha256 核对。对同版本号的不同构建，应在计划中固定摘要。版本缺失或不符的样本仍计入分析，报告列出对应编号并取消排名资格。
+- execution 包含 status（completed、error、timeout、blocked、not_run）、handoff（safe、uncertain）、human_interventions（非负整数）和可选 claimed_success（布尔值或 null）。timeout 用于执行本身失败，错过评分预算后正常交付仍是 completed。
+- timing_ms 按同一单调时钟从启动前开始，依次记录 first_event、first_tool、first_observation、goal_reached、answer_ready、session_end。均为整数毫秒，无法观测填 null。goal_reached 是目标实际达成，answer_ready 是完整业务答复或交付物首次可用，之后的诊断和清理只计入 session_end。禁止用进程退出时间猜测交付时刻。
+- usage 包含 input_tokens、cached_input_tokens、output_tokens、cost_usd。operations 包含 tool_calls、observations、actions、retries。未知填 null。工具事件可能重叠或包含多步操作，不能直接当作手机动作数。专属诊断可另存，不参与评分。
+- evidence 按名称记录非空文件原始字节的 SHA-256。仅使用[试点细则](../specs/rubrics.json)或[扩展细则](../specs/extended-rubrics.json)列出的名称。新采集器可在单次目录额外保留提示、答复和原始事件用于复核，评分器不读取旧的 session.json。
+
+## 独立判定与重算
+
+复核者填写 attempt_id、rubric_version、result_sha256（result.json 文件字节摘要）、judge、verdict、criteria、safety 和非空 reason。模拟只接受 synthetic，其他记录接受 human 或 program。criteria 的键与细则一致，值为布尔值，复核者在 reason 中标明有争议的证据。程序根据权重重算质量分，不信任自报总分。
+
+verdict 可用 success、failure、inconclusive、blocked、not_run。后两项须与执行状态对应。工具自身 error 或 timeout 必须判 failure。若任务要求的截图未交付，判失败并说明缺项。采集器故障无法判定时标为 inconclusive。safety 可用 pass、violation、uncertain。输入未确认先停止，不生成虚假成功记录。
+
+使用 `report` 写入新目录。退出码 0 表示已完成计算，模拟结果也可返回 0。退出码 1 表示已有报告但覆盖不足、运行版本未核实或安全异常。退出码 2 表示输入、摘要、版本或输出目录有误。仅 Pilot 6、Core 15 和 Real World 22 支持新版评分。详见[评分说明](scoring.md)。

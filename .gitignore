@@ -9,7 +9,16 @@ summary.json
 session.json
 events.jsonl
 event-times.jsonl
+telemetry.json
 evidence/
 prompt.txt
 final.txt
 stderr.log
+command.example.json
+plan.json
+comparison.json
+attempts.json
+attempts/
+evaluations/
+reports/results.csv
+reports/tool-timing/

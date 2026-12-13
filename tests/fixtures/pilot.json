@@ -1,0 +1,39 @@
+{
+  "config": {
+    "protocol_version": "1.0",
+    "schema_version": "1.0",
+    "suite_version": "1.0",
+    "rubric_version": "1.1",
+    "scoring_version": "1.2",
+    "experiment_id": "synthetic-pilot-6",
+    "comparison_type": "version",
+    "suite": "pilot-6",
+    "repetitions": 3,
+    "seed": 20261204,
+    "synthetic": true,
+    "subjects": {
+      "A": {"tool": "demo", "version": "sim-a", "agent": "mock"},
+      "B": {"tool": "demo", "version": "sim-b", "agent": "mock"}
+    },
+    "environment": {
+      "device": "simulated",
+      "os": "mock",
+      "language": "zh-CN",
+      "tool_start": "cold",
+      "app_start": "warm"
+    }
+  },
+  "failures": {
+    "T05-R02-A": "original_text",
+    "T19-R03-A": "new_name",
+    "T19-R03-B": "new_name"
+  },
+  "times_ms": {
+    "T03": {"A": [30001, 31000, 42000], "B": [30000, 31000, 42000]},
+    "T05": {"A": [44000, 25000, 73000], "B": [41000, 48000, 58000]},
+    "T09": {"A": [52000, 56000, 59000], "B": [33000, 35000, 38000]},
+    "T12": {"A": [36000, 41000, 48000], "B": [43000, 51000, 58000]},
+    "T18": {"A": [16000, 23000, 65000], "B": [14000, 21000, 61000]},
+    "T19": {"A": [71000, 68000, 19000], "B": [63000, 57000, 17000]}
+  }
+}

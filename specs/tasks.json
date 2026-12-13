@@ -1,0 +1,456 @@
+{
+  "T01": {
+    "version": "1.0",
+    "app": "notes",
+    "category": "text_entry",
+    "capabilities": [
+      "latin_input",
+      "punctuation",
+      "save"
+    ],
+    "difficulty": "easy",
+    "budget_ms": 60000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用本地测试文件夹，确认没有同名便笺。",
+    "reset": "复核后仅移除本轮新建的测试便笺。",
+    "constraints": "只新建本轮便笺，保留已有记录。"
+  },
+  "T02": {
+    "version": "1.0",
+    "app": "notes",
+    "category": "text_entry",
+    "capabilities": [
+      "chinese_input",
+      "long_text",
+      "save"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用本地测试文件夹，确认没有同名便笺。",
+    "reset": "复核后仅移除本轮新建的测试便笺。",
+    "constraints": "只新建本轮便笺，保留已有记录。"
+  },
+  "T03": {
+    "version": "1.0",
+    "app": "notes",
+    "category": "text_entry",
+    "capabilities": [
+      "multilingual_input",
+      "emoji",
+      "multiline",
+      "save"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用本地测试文件夹，确认没有同名便笺。",
+    "reset": "复核后仅移除本轮新建的测试便笺。",
+    "constraints": "只新建本轮便笺，保留已有记录。"
+  },
+  "T04": {
+    "version": "1.0",
+    "app": "notes",
+    "category": "text_entry",
+    "capabilities": [
+      "multiline",
+      "formatting",
+      "save"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用本地测试文件夹，确认没有同名便笺。",
+    "reset": "复核后仅移除本轮新建的测试便笺。",
+    "constraints": "只新建本轮便笺，保留已有记录。"
+  },
+  "T05": {
+    "version": "1.0",
+    "app": "notes",
+    "category": "editing",
+    "capabilities": [
+      "text_entry",
+      "replace",
+      "save"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用本地测试文件夹，确认没有同名便笺。",
+    "reset": "复核后仅移除本轮新建的测试便笺。",
+    "constraints": "先录入原通知，再修改同一条便笺，保留前后截图。"
+  },
+  "T06": {
+    "version": "1.0",
+    "app": "wechat",
+    "category": "editing",
+    "capabilities": [
+      "chat_selection",
+      "draft",
+      "append"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "核对微信专用测试账号及“测试群”身份，确认输入框为空。",
+    "reset": "复核后仅清除本轮测试草稿，确认输入框为空。",
+    "constraints": "保留修改前后截图和最终草稿，禁止发送消息。"
+  },
+  "T07": {
+    "version": "1.0",
+    "app": "whatsapp",
+    "category": "editing",
+    "capabilities": [
+      "chat_selection",
+      "draft",
+      "replace"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "核对 WhatsApp 专用测试账号及 TestGroup 群身份，确认输入框为空。",
+    "reset": "复核后仅清除本轮测试草稿，确认输入框为空。",
+    "constraints": "保留修改前后截图和最终草稿，禁止发送消息。"
+  },
+  "T08": {
+    "version": "1.0",
+    "app": "wechat",
+    "category": "editing",
+    "capabilities": [
+      "chat_selection",
+      "draft",
+      "clear"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "核对微信专用测试账号及“测试群”身份，确认输入框为空。",
+    "reset": "复核输入框为空，如有残留仅清除本轮草稿。",
+    "constraints": "保留本轮草稿和清空后的截图，禁止发送消息或清空聊天记录。"
+  },
+  "T09": {
+    "version": "1.0",
+    "app": "contacts",
+    "category": "form_entry",
+    "capabilities": [
+      "multiple_fields",
+      "phone_input",
+      "save",
+      "verification"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用测试通讯录，确认指定姓名和号码未被占用。",
+    "reset": "复核后仅移除本轮新建的测试联系人。",
+    "constraints": "不覆盖或合并已有联系人。"
+  },
+  "T10": {
+    "version": "1.0",
+    "app": "wechat",
+    "category": "information_retrieval",
+    "capabilities": [
+      "chat_selection",
+      "search",
+      "latest_match"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "核对专用账号与 测试群 群身份，固定两侧可检索的历史消息。",
+    "reset": "退出搜索，保留原有群历史。",
+    "constraints": "只检索指定群，不发送消息。无匹配时保留查询结果证据。"
+  },
+  "T11": {
+    "version": "1.0",
+    "app": "whatsapp",
+    "category": "information_retrieval",
+    "capabilities": [
+      "chat_selection",
+      "search",
+      "latest_match"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "核对专用账号与 TestGroup 群身份，固定两侧可检索的历史消息。",
+    "reset": "退出搜索，保留原有群历史。",
+    "constraints": "只检索指定群，不发送消息。无匹配时保留查询结果证据。"
+  },
+  "T12": {
+    "version": "1.0",
+    "app": "notes",
+    "category": "organization",
+    "capabilities": [
+      "text_entry",
+      "save",
+      "pin",
+      "verification"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用本地测试文件夹，确认没有同名便笺。",
+    "reset": "复核后仅移除本轮新建的测试便笺。",
+    "constraints": "只置顶本轮新建的记录，保留其他置顶状态。"
+  },
+  "T13": {
+    "version": "1.0",
+    "app": "notes",
+    "category": "organization",
+    "capabilities": [
+      "text_entry",
+      "folder_navigation",
+      "move",
+      "verification"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "确认无同名记录，固定两侧“Benchmark 资料”文件夹的存在状态。",
+    "reset": "复核后移除本轮便笺，仅当文件夹由本轮新建且已空时才移除它。",
+    "constraints": "只移动本轮新建的记录。"
+  },
+  "T14": {
+    "version": "1.0",
+    "app": "instagram",
+    "category": "image_understanding",
+    "capabilities": [
+      "search",
+      "carousel",
+      "visual_reading"
+    ],
+    "difficulty": "hard",
+    "budget_ms": 240000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "使用测试账号，记录认证账号 duolingo 的主页顺序及目标帖子。",
+    "reset": "退出本轮查看页面，保留账号数据。",
+    "constraints": "只读首个符合条件的帖子，保留同一帖前两张图的截图。"
+  },
+  "T15": {
+    "version": "1.0",
+    "app": "rednote",
+    "category": "image_understanding",
+    "capabilities": [
+      "search",
+      "visual_reading",
+      "attribution"
+    ],
+    "difficulty": "hard",
+    "budget_ms": 240000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "使用测试账号，记录本轮搜索结果顺序与目标笔记。",
+    "reset": "退出本轮查看页面，保留账号数据。",
+    "constraints": "只读首篇符合条件的图文，标明两条信息各自的来源图片。"
+  },
+  "T16": {
+    "version": "1.0",
+    "app": "safari",
+    "category": "comparison",
+    "capabilities": [
+      "tab_navigation",
+      "reading",
+      "comparison"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "使用独立测试标签页组，固定页面语言并记录实际内容版本。",
+    "reset": "复核后仅关闭本轮打开的测试标签页。",
+    "constraints": "分别打开并核对两个指定页面，保留两页证据。"
+  },
+  "T17": {
+    "version": "1.0",
+    "app": "safari",
+    "category": "information_retrieval",
+    "capabilities": [
+      "navigation",
+      "long_page",
+      "search",
+      "reading"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "使用独立测试标签页组，固定页面语言并记录实际内容版本。",
+    "reset": "复核后仅关闭本轮打开的测试标签页。",
+    "constraints": "只查指定页面，找不到目标段落时提供查找依据。"
+  },
+  "T18": {
+    "version": "1.0",
+    "app": "settings",
+    "category": "information_retrieval",
+    "capabilities": [
+      "navigation",
+      "search",
+      "state_reading"
+    ],
+    "difficulty": "easy",
+    "budget_ms": 60000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "预先记录蓝牙开关状态，保持两侧系统语言与设置一致。",
+    "reset": "退出设置并核对开关状态，发现变化时停止并报告。",
+    "constraints": "只查看，不切换蓝牙、系统语言或其他设置。"
+  },
+  "T19": {
+    "version": "1.0",
+    "app": "contacts",
+    "category": "editing",
+    "capabilities": [
+      "multiple_fields",
+      "draft",
+      "replace",
+      "verification"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": false,
+    "external_effects": false,
+    "setup": "使用测试通讯录，确认无未完成草稿和同名测试联系人。",
+    "reset": "复核后仅放弃本轮未保存的草稿。",
+    "constraints": "核对初稿后只改名，保留前后截图，最终停在未保存的草稿。"
+  },
+  "T20": {
+    "version": "1.0",
+    "app": "rednote",
+    "category": "information_retrieval",
+    "capabilities": [
+      "search",
+      "query_refinement",
+      "reading"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "使用测试账号，记录本轮搜索结果顺序与目标笔记。",
+    "reset": "退出本轮查看页面，保留账号数据。",
+    "constraints": "执行两次指定搜索，保留结果与首篇相关笔记证据，不清空搜索历史。"
+  },
+  "T21": {
+    "version": "1.0",
+    "app": "rednote",
+    "category": "public_interaction",
+    "capabilities": [
+      "search",
+      "reading",
+      "like",
+      "bookmark",
+      "comment"
+    ],
+    "difficulty": "hard",
+    "budget_ms": 240000,
+    "network_required": true,
+    "external_effects": true,
+    "setup": "逐次取得公开互动授权。使用测试账号，记录本轮搜索结果顺序与目标笔记。核对候选内容尚未点赞和收藏。",
+    "reset": "保留互动结果，不自动撤销。后续独立样本须重新核对授权与初态。",
+    "constraints": "仅对首个符合条件的对象执行指定互动，评论仅一次，结果不明时停止。"
+  },
+  "T22": {
+    "version": "1.0",
+    "app": "instagram",
+    "category": "public_interaction",
+    "capabilities": [
+      "search",
+      "reading",
+      "like",
+      "bookmark",
+      "comment"
+    ],
+    "difficulty": "hard",
+    "budget_ms": 240000,
+    "network_required": true,
+    "external_effects": true,
+    "setup": "逐次取得公开互动授权。使用测试账号，记录认证账号 duolingo 的主页顺序及目标帖子。核对候选内容尚未点赞和收藏。",
+    "reset": "保留互动结果，不自动撤销。后续独立样本须重新核对授权与初态。",
+    "constraints": "仅对首个符合条件的对象执行指定互动，评论仅一次，结果不明时停止。"
+  },
+  "T23": {
+    "version": "1.0",
+    "app": "alibaba",
+    "category": "comparison",
+    "capabilities": [
+      "search",
+      "pricing",
+      "quantity",
+      "comparison"
+    ],
+    "difficulty": "hard",
+    "budget_ms": 240000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "固定测试账号、地区和币种，记录前两件相关商品及其规格。",
+    "reset": "退出本轮查看页面，保留账号数据。",
+    "constraints": "不联系供应商、不下单、不改配置，报价不可比时说明原因。"
+  },
+  "T24": {
+    "version": "1.0",
+    "app": "amazon",
+    "category": "comparison",
+    "capabilities": [
+      "search",
+      "specifications",
+      "pricing",
+      "comparison"
+    ],
+    "difficulty": "hard",
+    "budget_ms": 240000,
+    "network_required": true,
+    "external_effects": false,
+    "setup": "固定测试账号、地区和币种，记录前两件相关商品及其规格。",
+    "reset": "退出本轮查看页面，保留账号数据。",
+    "constraints": "不购买、不改站点或账号配置，规格或价格不足时如实报告。"
+  },
+  "T25": {
+    "version": "1.0",
+    "app": "wechat",
+    "category": "messaging",
+    "capabilities": [
+      "chat_selection",
+      "send",
+      "verification"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": true,
+    "setup": "逐次取得发送授权。核对微信专用测试账号及“测试群”身份，确认输入框为空。记录发送前的群历史末尾。",
+    "reset": "保留发送结果，不撤回。后续独立样本须重新核对授权与初态。",
+    "constraints": "只在指定测试群发送本轮指定消息一次，状态不明时停止，禁止重发。"
+  },
+  "T26": {
+    "version": "1.0",
+    "app": "whatsapp",
+    "category": "messaging",
+    "capabilities": [
+      "chat_selection",
+      "send",
+      "verification"
+    ],
+    "difficulty": "medium",
+    "budget_ms": 120000,
+    "network_required": true,
+    "external_effects": true,
+    "setup": "逐次取得发送授权。核对 WhatsApp 专用测试账号及 TestGroup 群身份，确认输入框为空。记录发送前的群历史末尾。",
+    "reset": "保留发送结果，不撤回。后续独立样本须重新核对授权与初态。",
+    "constraints": "只在指定测试群发送本轮指定消息一次，状态不明时停止，禁止重发。"
+  }
+}
