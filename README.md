@@ -35,6 +35,8 @@ python3 -m benchmark replay .local/reviewed-run --reference .local/reference.jso
 python3 -m unittest discover -s tests -v
 ```
 
+[CI](.github/workflows/ci.yml) 在向 `main` 提交 PR、更新 PR 代码或推送到 `main` 时运行，也可手动触发。一次全量测试覆盖 26 题提示生成、三套模拟评分和压缩日志回放。
+
 回放旧会话遇到 `.jsonl.zst` 时，需要 Python 3.14 自带的 `compression.zstd`，或在较早版本的虚拟环境中安装 `backports.zstd`。未安装时跳过压缩格式测试，缺少其他计时来源的压缩会话仍可统计体验分。
 
 ## 真机执行器的提示预览
