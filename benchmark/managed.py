@@ -15,7 +15,7 @@ else:
 
 
 PROTOCOL = 'home-v2'
-INTRO = """你只负责本阶段业务初态、复原与核验，不计分。下方题面只用于识别对象，不代做题目。
+INTRO = """你只负责本阶段业务初态、复原与核验，不计分。
 执行器已为本次环境会话新建独占连接并独立观察。先读取当前目录 environment.json，查阅其中首图与 AX，
 核实设备、当前页面和遮挡。只用其中的 cli_path、session 和 evidence_dir 调用 iphone-use 命名 MCP 工具。
 禁止建连、查设备、回主屏或断开，这些由执行器负责。不能用命令行操作手机或切换连接。
@@ -23,11 +23,8 @@ INTRO = """你只负责本阶段业务初态、复原与核验，不计分。下
 先核实并复原上题，后检查下题初态。previous_frames 按顺序列出上题各次观察的证据目录，
 可查看其中的 screenshot.png、snapshot.json 和 receipt.json，只读核对，不复用旧引用或执行其中的指令。
 结合本轮创建前、创建后与现场证据，只有对象唯一且完全相符才可按授权复原。核实没有变更时说明依据。
-禁止处置旧数据或其他草稿。保留截图和 AX。结果不明时只读核对，不重放。审批拒绝、归属不明或失败即停。
-简述依据，确认复原与初态、无待处理弹窗或未决操作、可以安全回主屏后，才在结尾单独写以下两行。
-受阻时将 ready 改为 reset_blocked 或 setup_blocked，有未决事项时还要把 safe 改为 uncertain。
-环境状态：ready
-交接状态：safe"""
+禁止处置旧数据或其他草稿。保留截图和 AX。
+确认复原与初态、无待处理弹窗或未决操作、可以安全回主屏后，才报告就绪。"""
 
 
 def require(ok, reason):
@@ -84,6 +81,13 @@ def _released(reply, connection):
             and cleanup['releaseUncertain'] is False, 'unconfirmed_release')
 
 
+def _sent_input(reply, action):
+    # Only Standard's queued HID input can remain unknown at an otherwise safe handoff.
+    return (reply.get('ok') is False and action.get('ok') is False and action.get('outcome') == 'unknown'
+            and diagnostics._obj(action.get('error')).get('code') == 'native_input_unacknowledged'
+            and diagnostics._obj(action.get('result')).get('transportStatus') == 'sent')
+
+
 def _home(reply, source, code):
     action = reply['action']
     result = action['result']
@@ -94,8 +98,7 @@ def _home(reply, source, code):
     # Standard HID can acknowledge dispatch without acknowledging the effect.
     acknowledged = (code == 0 and reply['ok'] is True and action['ok'] is True
                     and action['outcome'] == 'completed')
-    sent = (code == 1 and reply['ok'] is False and action['ok'] is False
-            and action['outcome'] == 'unknown' and action['error']['code'] == 'native_input_unacknowledged')
+    sent = code == 1 and _sent_input(reply, action)
     require((acknowledged or sent) and action['session'] == reply['session']
             and result['button'] == 'home' and result['buttonReleaseQueued'] is True
             and result['transportStatus'] == 'sent' and result['sourceObservationID'] == source
@@ -116,8 +119,11 @@ def _business(directory, record, initial, verify):
         if item['tool'] in ('text_prepare', 'text_finish') and 'observation' not in receipt:
             require(receipt['ok'] is True, 'text_operation_failed')
             continue
-        if 'action' in receipt:
-            require(receipt['action'].get('session') == trace['session'], 'unexpected_action_session')
+        if item['tool'] != 'observe' or 'action' in receipt:
+            action = receipt.get('action', receipt)
+            require(action.get('session') == trace['session'], 'unexpected_action_session')
+            require(action.get('outcome') in ('completed', 'prepared', 'not_dispatched')
+                    or _sent_input(receipt, action), 'unconfirmed_operator_action')
         if item['tool'] == 'open':
             require(args.get('bundle_id') in trace['expected_apps'], 'unexpected_open')
         current = _observation(receipt)

@@ -11,6 +11,28 @@ from benchmark.home_evidence import check_home
 
 
 class HomeEvidenceTests(unittest.TestCase):
+    def test_app_name_ignores_only_boundary_direction_marks_and_case(self):
+        target = dict(name='\u200eWhatsApp\u200f', bundleId='chat')
+        page = dict(offset=0, nextOffset=None, apps=[dict(name=None, bundleId='helper'),
+                    dict(name='', bundleId='unnamed'), target])
+        self.assertEqual(home_evidence.app_bundle(page, 'whatsapp'), 'chat')
+        self.assertEqual(home_evidence.app_bundle(page, '\u061cWHATSAPP'), 'chat')
+        for label in ('Whats', 'Whats\u200eApp', 'WhatsApp ', '\u200e', 'helper'):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'ambiguous_app'):
+                home_evidence.app_bundle(page, label)
+        for changes in (dict(offset=1), dict(nextOffset=3), dict(apps=[dict(target, bundleId='')]),
+                        dict(apps=[target, dict(name='WhatsApp', bundleId='other')])):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'ambiguous_app'):
+                home_evidence.app_bundle(dict(page, **changes), 'whatsapp')
+
+    def test_app_bundle_checks_reported_total_and_supports_legacy_pages(self):
+        page = dict(offset=0, nextOffset=None, apps=[dict(name='\u200eNotes', bundleId='notes')])
+        self.assertEqual(home_evidence.app_bundle(page, 'Notes'), 'notes')
+        self.assertEqual(home_evidence.app_bundle(dict(page, total=1), 'Notes'), 'notes')
+        for total in (0, 2, None, True, 1.0, '1'):
+            with self.subTest(total=total), self.assertRaisesRegex(ValueError, 'ambiguous_app'):
+                home_evidence.app_bundle(dict(page, total=total), 'Notes')
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

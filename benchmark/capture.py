@@ -31,7 +31,13 @@ def _events(directory):
             yield json.loads(raw), round(seconds * 1_000_000)
 
 
-def event_metrics(directory, session_id, *, require_handoff=False):
+def is_collaboration(event):
+    item = event.get('item')
+    return (event.get('type') in ('item.started', 'item.updated', 'item.completed')
+            and isinstance(item, dict) and item.get('type') == 'collab_tool_call')
+
+
+def event_metrics(directory, session_id, *, require_handoff=False, single_session=False):
     """Bind delivery and diagnostics in one pass over the image-bearing event log."""
     path = directory / 'final.txt'
     final = path.read_text(encoding='utf-8').strip() if path.is_file() else ''
@@ -40,6 +46,8 @@ def event_metrics(directory, session_id, *, require_handoff=False):
     def events():
         started = False
         for event, stamp in _events(directory):
+            if single_session and is_collaboration(event):
+                raise ValueError('Agent collaboration outside the measured session')
             if event['type'] == 'thread.started':
                 if started or not session_id or event['thread_id'] != session_id:
                     raise ValueError('Wrong runner thread')
@@ -59,6 +67,13 @@ def event_metrics(directory, session_id, *, require_handoff=False):
     if len(matches) != 1:
         return None, None, counts
     return (matches[0] + 500) // 1000, matches[0], counts
+
+
+def check_environment_handoff(directory, session_id, *, single_session):
+    # No service timing or rollout is required to verify the operator's answer.
+    ready, _, _ = event_metrics(directory, session_id, require_handoff=True, single_session=single_session)
+    if ready is None:
+        raise ValueError('Missing or conflicting environment final event')
 
 
 def answer_ready_ms(directory, session_id):
