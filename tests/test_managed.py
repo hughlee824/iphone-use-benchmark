@@ -31,6 +31,7 @@ class ManagedTests(unittest.TestCase):
         self.env = managed.Environment('phone', self.cli, hashlib.sha256(b'fixture').hexdigest(),
                                        ['Notes'], None, {})
         self.calls = []
+        self.devices = [dict(id='phone', connection=dict(transport='wired'))]
         self.borrowed = self.bad_release = self.lost_home = self.blocked_home = False
         self.initial_app = HOME
         mock = patch.object(managed.subprocess, 'run', side_effect=self.run_cli)
@@ -63,8 +64,7 @@ class ManagedTests(unittest.TestCase):
         if tool == '--version':
             return subprocess.CompletedProcess(argv, 0, b'development\n')
         if tool == 'devices':
-            phone = dict(id='phone', connection=dict(transport='wired'))
-            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(ok=True, result=dict(devices=[phone]))).encode())
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(ok=True, result=dict(devices=self.devices))).encode())
         self.assertEqual(args[args.index('--evidence-dir')+1], str(self.folder))
         reply = dict(session='control', ok=True, mode='standard', id='request')
         ref, app = None, HOME
@@ -261,15 +261,38 @@ class ManagedTests(unittest.TestCase):
         self.assertFalse(self.record['executor']['released'])
         self.assertEqual(self.calls.count('disconnect'), 1)
 
-    def test_isolated_target_rejects_ambiguous_reachable_devices(self):
-        device = dict(id='phone', connection=dict(transport='wired'))
-        def select(*others):
-            return managed.select_device(dict(result=dict(devices=[device, *others])), 'phone', wired=True)
-        self.assertEqual(select(dict(id='offline', connection=dict(transport=None, tunnelState='unavailable')),
-                                dict(id='local', connection=dict(transport='sameMachine'))), 'phone')
-        for transport in ('wired', 'wireless'):
+    def test_managed_connect_pins_wired_target_among_other_devices(self):
+        self.devices.insert(0, dict(id='nearby', connection=dict(transport='localNetwork', tunnelState='disconnected')))
+        self.devices.append(dict(id='other', connection=dict(transport='wired')))
+        self.assertEqual(self.operate(), ('phone', [APP]))
+        self.assertEqual(self.calls.count('connect'), 1)
+
+    def test_managed_target_cannot_be_replaced_by_another_wired_phone(self):
+        other = dict(id='other', connection=dict(transport='wired'))
+        for target in ([], [dict(id='phone', connection=dict(transport=None, tunnelState='unavailable'))],
+                       [dict(id='phone', connection=dict(transport='sameMachine'))],
+                       [dict(id='phone', connection=dict(transport='localNetwork'))]):
+            self.devices = [other, *target]
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                self.operate()
+        self.assertNotIn('connect', self.calls)
+
+    def test_managed_device_id_must_match_exactly_one_reachable_device(self):
+        for transport in ('wired', 'localNetwork'):
+            duplicate = dict(id='phone', connection=dict(transport=transport))
+            discovery = dict(result=dict(devices=[*self.devices, duplicate]))
             with self.subTest(transport=transport), self.assertRaisesRegex(ValueError, 'expected_one'):
-                select(dict(id='other', connection=dict(transport=transport)))
+                managed.select_device(discovery, 'phone', wired=True)
+
+    def test_automatic_selection_still_requires_a_single_reachable_device(self):
+        devices = [*self.devices, dict(id='offline', connection=dict(transport=None, tunnelState='unavailable')),
+                   dict(id='local', connection=dict(transport='sameMachine'))]
+        discovery = dict(result=dict(devices=devices))
+        self.assertEqual(managed.select_device(discovery), 'phone')
+        devices.append(dict(id='other', connection=dict(transport='localNetwork', tunnelState='disconnected')))
+        for expected in (None, 'phone'):
+            with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, 'expected_one'):
+                managed.select_device(discovery, expected)
 
     def test_initial_evidence_cannot_end_on_a_pre_reset_view_of_the_same_app(self):
         from benchmark import isolation
