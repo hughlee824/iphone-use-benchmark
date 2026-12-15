@@ -34,7 +34,22 @@ v1.3 计划的 `reference` 参与计划摘要。其 id 标识校准版本，scop
 | mcp_service | [执行器](../benchmark/simple.py) 在完成后按本机 Codex 会话标识精确匹配串行调用、参数及结果状态，使用服务层 duration，包含连接、断开与封装。缺少 rollout、并发或无法关联时留空。时长按外层完成点向前放置，仅用于求和。 |
 | host_core | [历史导入](../benchmark/timing.py) 使用宿主的核心请求耗时。排除连接、断开、独立 shell、最终诊断写入和结果交付。串行调用按实测时长首尾拼接，偏移不代表真实发生时刻。 |
 
-`telemetry.json` 提供同一会话的 answer_ready_ms、tool_timing 和 diagnostics。整理配对结果时将交付时间填入 timing_ms.answer_ready，另两个字段直接复制，仍须提供计划身份、业务证据和复核结果。服务和主机口径分别核对 calls 和 core_calls。诊断字段见 [KEYS](../benchmark/diagnostics.py)，未知为 null，仅在各次均有数据时合计。调用指未被审批拒绝的完成项，动作请求包含前置拦截。额外观察为首次独立 observe 以外的次数。重复率只比较同一已知会话内紧随操作且 AX 可比的独立观察，忽略观察编号和文件路径。AX 不可用、未判稳及前置拦截分别以明确返回 AX 状态、stable 和 screenGuard.accepted 的样本作分母。
+`telemetry.json` 以微秒和毫秒记录同一次交付。工具调用的截止点取最终答复事件的 `answer_ready_us`（微秒），体验分取四舍五入后的 `answer_ready_ms`（毫秒）。回放旧日志时可从事件时间重算微秒值。只有毫秒值的旧配对记录仍按毫秒校验。
+
+整理配对结果时，将 `answer_ready_ms` 填入 `timing_ms.answer_ready`，将 `answer_ready_us`（如有）、`tool_timing` 和 `diagnostics` 原样复制到 `result.json` 顶层，另附计划身份、业务证据和复核结果。服务和主机口径分别核对 calls 和 core_calls。诊断字段见 [KEYS](../benchmark/diagnostics.py)，未知为 null，仅在各次均有数据时合计。调用指未被审批拒绝的完成项，动作请求包含前置拦截。额外观察为首次独立 observe 以外的次数。重复率只比较同一已知会话内紧随操作且 AX 可比的独立观察，忽略观察编号和文件路径。AX 不可用、未判稳及前置拦截分别以明确返回 AX 状态、stable 和 screenGuard.accepted 的样本作分母。
+
+### MCP 请求耗时
+
+真机执行器在每题的 `telemetry.json`、`session.json` 及批次汇总中记录可选的 `mcp_breakdown`。按同一会话的串行 iphone-use MCP 请求累计，单位为微秒。这些诊断不参与评分。
+
+| 字段 | 口径 |
+| --- | --- |
+| `executed_outer_us` | 已进入工具的调用从请求开始到返回的总时长，包含工具报错及设备动作未派发的请求 |
+| `service_us` | 上述调用中有完整证据的 MCP 服务执行总时长，与工具分计时一致 |
+| `outside_service_us` | 前两项之差，可能包含审批、排队、传输等，不能单独确定审批用时 |
+| `rejected_outer_us` | 明确遭审批拒绝的请求从开始到收到拒绝的总时长，单独统计，不加入上述三项 |
+
+缺少服务计时，或所有请求均被审批拒绝时，服务耗时与服务外耗时均为 `null`。没有可核对的请求或外层时序不可靠时，分项为 `null`。Pilot 回放在 `mcp_service` 口径下从事件和服务记录重算分项，兼容未保存此字段的旧日志。轮内任一题缺测，该项合计显示为「—」。
 
 ## 单组真机回放
 

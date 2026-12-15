@@ -1,7 +1,6 @@
 """Read a single reviewed Pilot batch. This never creates a fictitious A/B opponent."""
 from collections import defaultdict
 import csv
-import json
 import re
 from statistics import stdev
 
@@ -17,10 +16,8 @@ def _csv(path):
 
 
 def _log(folder, session, scope, recorded):
-    ready = capture.answer_ready_ms(folder, session)
+    ready, ready_us, counts = capture.event_metrics(folder, session)
     require(ready is not None, 'No unique answer in event log')
-    with (folder / 'events.jsonl').open('rb') as events:
-        counts = diagnostics.collect(json.loads(line) for line in events)
     path = folder / 'telemetry.json'
     stored = scope == 'mcp_service' and path.is_file()
     if scope == 'host_core':
@@ -34,7 +31,7 @@ def _log(folder, session, scope, recorded):
                     'Historical call does not match the runner')
             if call['match'] in ('request', 'observation'):
                 require(item.get('result') is not None, 'Missing host receipt')
-                require(end <= ready * 1000, 'Host call after delivery')
+                require(end <= ready_us, 'Host call after delivery')
         connection = diagnostics._receipt(tools[0][2].get('result')).get('result') or {}
         borrowed = (connection.get('reused') is True
                     and (connection.get('lifecycle') or {}).get('ownership') == 'borrowed')
@@ -43,22 +40,22 @@ def _log(folder, session, scope, recorded):
         sample = read_json(path) if stored else capture.capture(folder, session)
         require(sample['answer_ready_ms'] == ready and sample['diagnostics'] == counts,
                 'Telemetry disagrees with event log')
+        precise = sample.get('answer_ready_us', ready_us)
+        require(type(precise) is int and precise == ready_us, 'Delivery clock disagrees with event log')
         trace = sample['tool_timing']
         if stored:
             # Stored telemetry must belong to this session, not another task of equal length.
             require(sample.get('session_id') == session, 'Wrong telemetry session')
-    record = dict(timing_ms={'answer_ready': ready}, diagnostics=counts, tool_timing=trace)
+    record = dict(timing_ms={'answer_ready': ready}, answer_ready_us=ready_us, diagnostics=counts, tool_timing=trace)
     facts = dual.measurements(record, scope)
-    if trace and stored:
-        # Captured service durations end at the observed completion of each serial request.
-        executed = ((n, start, end, item) for n, (start, end, item) in
-                    enumerate(capture.outer_calls(folder, session), 1)
-                    if not diagnostics.approval_rejected(item))
-        windows = list(executed)
-        require(len(windows) == len(trace['calls']), 'Telemetry call count mismatch')
-        for call, (n, start, end, item) in zip(trace['calls'], windows):
-            require(call['id'] in (item['id'], f'call-{n}') and start <= call['start_us']
-                    and call['end_us'] == end, 'Telemetry outside matching MCP call')
+    if scope == 'mcp_service':
+        # Rebuild from events even for old recordings. Never trust a stored summary.
+        if stored and trace:
+            facts['mcp_breakdown'] = capture.mcp_breakdown(folder, session, trace, ready_us)
+        elif not stored:
+            facts['mcp_breakdown'] = sample['mcp_breakdown']
+        else:
+            facts['mcp_breakdown'] = capture.outer_breakdown(folder, session, ready_us)
     return record['timing_ms'], facts
 
 
@@ -138,6 +135,12 @@ def render(s):
     lines += [f"| 平均 | — | {f(info['score'])} | {f(info['tool_score'])} | — | — |",
               f"| 样本标准差 | — | {f(s['sd']['score'])} | {f(s['sd']['tool_score'])} | — | — |",
               '', '## 辅助诊断', ''] + ['- ' + x for x in dual.diagnostic_lines(info)]
+    if s['reference']['scope'] == 'mcp_service':
+        lines += ['', '| 轮次 | 已执行调用的服务外耗时（秒） | 被拒请求耗时（秒） |',
+                  '|---|---:|---:|']
+        for i, v in enumerate(s['rounds'], 1):
+            lines.append(f"| {i} | {f(v['outside_service_s'])} | {f(v['rejected_outer_s'])} |")
+        lines += ['', '服务外耗时包括审批、排队和传输等开销，无法单独确定审批耗时。被拒请求另计。']
     lines += ['', 'AX 文本相同只说明可比的结构化内容相同。不能推断截图相同或核验多余。',
               '', '## 逐题结果', '', '| 题号 | 体验分 | 工具分 | 交付参照（秒） | 工具参照（秒） |',
               '|---|---:|---:|---:|---:|']
@@ -165,6 +168,10 @@ def replay(root, ref_file, output):
                             successes=sum(r['success'] for r in batch),
                             answer_s=sum(r['timing_ms']['answer_ready'] for r in batch)/1000,
                             tool_s=sum(tool)/1e6 if None not in tool else None))
+        if ref['scope'] == 'mcp_service':
+            for key in ('outside_service', 'rejected_outer'):
+                values = [(r['mcp_breakdown'] or {}).get(key + '_us') for r in batch]
+                batches[-1][key + '_s'] = sum(values)/1e6 if None not in values else None
     info = dual.summarize(rows, policy, True)
     sd = {k: stdev(r[k] for r in batches) if len(batches) > 1 and info[k] is not None else None
           for k in ('score', 'tool_score')}

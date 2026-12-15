@@ -20,12 +20,18 @@ def check_reference(ref, tasks):
 
 def measurements(record, scope):
     times = record['timing_ms']
-    limit = times['answer_ready'] or times['session_end']
+    limit = times['answer_ready'] or times.get('session_end')
+    # Only archived millisecond-only attempts need the rounded fallback.
+    limit_us = limit * 1000 if limit else None
+    if 'answer_ready_us' in record and record['answer_ready_us'] is not None:
+        limit_us = record['answer_ready_us']
+        if type(limit_us) is not int or limit_us <= 0 or (limit_us + 500) // 1000 != times['answer_ready']:
+            raise ValueError('Inconsistent delivery clock')
     trace = record.get('tool_timing')
     if limit is None:
         # Missing delivery excludes a successful pair. Do not score an unbounded trace.
         trace = None
-    duration = timing.total_us(trace, scope, limit * 1000 if limit else None)
+    duration = timing.total_us(trace, scope, limit_us)
     counts = record.get('diagnostics')
     if counts is not None:
         if (not isinstance(counts, dict) or set(counts) != set(diagnostics.KEYS)

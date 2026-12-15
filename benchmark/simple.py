@@ -301,6 +301,7 @@ def run_case(args, directory, prompt, lock_fd):
             try:
                 sample = capture(directory, record['session_id'])
                 save(directory / 'telemetry.json', dict(sample, session_id=record['session_id']))
+                record['mcp_breakdown'] = sample['mcp_breakdown']
             except Exception as error:
                 # A local measurement failure must not change the phone handoff.
                 record['telemetry_error'] = type(error).__name__
@@ -378,6 +379,8 @@ def batch(args, cases, lock_fd):
         plugin = runtime['plugin'] or {}
         print(f"CLI {runtime['cli_version'] or 'unknown'} {runtime['cli_sha256'] or 'unknown'} "
               f"plugin {plugin.get('version', 'unknown')} {plugin.get('sha256', 'unknown')}", flush=True)
+        if result.get('mcp_breakdown'):
+            print('MCP (µs)', json.dumps(result['mcp_breakdown']), flush=True)
         results.append(result)
         save(args.output / 'summary.json', dict(planned=len(prompts), sessions_recorded=len(results),
              sessions_completed=sum(r['status'] == 'session_completed' for r in results),

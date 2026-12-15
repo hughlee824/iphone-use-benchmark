@@ -211,6 +211,8 @@ class ReplayTests(unittest.TestCase):
     def test_single_arm_and_review_binding(self):
         s = replay(self.root, self.ref, self.root.parent/'out')
         self.assertEqual(s['rounds'][0]['successes'], 5)
+        self.assertEqual(s['rounds'][0]['outside_service_s'], 3)
+        self.assertEqual(s['rounds'][0]['rejected_outer_s'], 0)
         self.assertEqual(s['summary']['tool_score'], 400/6)
         self.assertEqual(s['summary']['score'], 400/6)
         self.assertFalse(s['eligible'])
@@ -233,6 +235,20 @@ class ReplayTests(unittest.TestCase):
             save(path, session)
             with self.assertRaisesRegex(ValueError, 'mixed benchmark subjects'):
                 replay(self.root, self.ref, self.root.parent/'mixed')
+
+    def test_recompute_breakdown_from_events_without_filling_missing_service_time(self):
+        path = self.root / 'R1/T03-fixture/telemetry.json'
+        data = read_json(path)
+        data['mcp_breakdown'] = dict(outside_service_us=1, rejected_outer_us=999)
+        save(path, data)
+        s = replay(self.root, self.ref, self.root.parent/'measured-times')
+        self.assertEqual(s['rounds'][0]['outside_service_s'], 3)
+        self.assertEqual(s['rounds'][0]['rejected_outer_s'], 0)
+        save(path, dict(data, tool_timing=None))
+        incomplete = replay(self.root, self.ref, self.root.parent/'missing-times')
+        self.assertIsNone(incomplete['rounds'][0]['outside_service_s'])
+        self.assertIsNone(incomplete['rounds'][0]['tool_s'])
+        self.assertEqual(incomplete['rounds'][0]['rejected_outer_s'], 0)
 
     def test_stored_measurements_must_match_session_call_and_time_window(self):
         path = self.root / 'R1/T03-fixture/telemetry.json'

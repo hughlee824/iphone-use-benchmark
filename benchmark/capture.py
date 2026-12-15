@@ -31,22 +31,34 @@ def _events(directory):
             yield json.loads(raw), round(seconds * 1_000_000)
 
 
-def answer_ready_ms(directory, session_id):
-    """Bind delivery to one complete final message in this runner thread."""
-    final = (directory / 'final.txt').read_text(encoding='utf-8').strip()
+def event_metrics(directory, session_id):
+    """Bind delivery and diagnostics in one pass over the image-bearing event log."""
+    path = directory / 'final.txt'
+    final = path.read_text(encoding='utf-8').strip() if path.is_file() else ''
     matches = []
-    started = False
-    for event, stamp in _events(directory):
-        if event['type'] == 'thread.started':
-            if started or not session_id or event['thread_id'] != session_id:
-                raise ValueError('Wrong runner thread')
-            started = True
-        if (event['type'] == 'item.completed' and event['item']['type'] == 'agent_message'
-                and final and event['item']['text'].strip() == final):
-            if not started:
-                raise ValueError('Answer outside runner thread')
-            matches.append(stamp)
-    return (matches[0] + 500) // 1000 if len(matches) == 1 else None
+
+    def events():
+        started = False
+        for event, stamp in _events(directory):
+            if event['type'] == 'thread.started':
+                if started or not session_id or event['thread_id'] != session_id:
+                    raise ValueError('Wrong runner thread')
+                started = True
+            if (event['type'] == 'item.completed' and event['item']['type'] == 'agent_message'
+                    and final and event['item']['text'].strip() == final):
+                if not started:
+                    raise ValueError('Answer outside runner thread')
+                matches.append(stamp)
+            yield event
+
+    counts = diagnostics.collect(events())
+    if len(matches) != 1:
+        return None, None, counts
+    return (matches[0] + 500) // 1000, matches[0], counts
+
+
+def answer_ready_ms(directory, session_id):
+    return event_metrics(directory, session_id)[0]
 
 
 def outer_calls(directory, session_id):
@@ -153,16 +165,56 @@ def _service(directory, session_id, sessions, limit_us):
     return result
 
 
+def mcp_breakdown(directory, session_id, trace, ready_us):
+    """Split serial requests without inferring when approval or transport occurred."""
+    service = timing.total_us(trace, 'mcp_service', ready_us)
+    calls = trace['calls'] if trace else []
+    executed = rejected = count = requests = 0
+    after_delivery = False
+    for requests, (start, end, item) in enumerate(outer_calls(directory, session_id), 1):
+        after_delivery |= end > ready_us
+        if diagnostics.approval_rejected(item):
+            rejected += end - start
+            continue
+        if trace:
+            if count >= len(calls):
+                raise ValueError('Missing service call')
+            call = calls[count]
+            if (call['id'] not in (item['id'], f'call-{requests}') or call['start_us'] < start
+                    or call['end_us'] != end):
+                raise ValueError('Telemetry outside matching MCP call')
+        count += 1
+        executed += end - start
+    if trace and count != len(calls):
+        raise ValueError('Extra service call')
+    if not requests or after_delivery:
+        return None
+    return dict(executed_outer_us=executed, service_us=service,
+                outside_service_us=executed - service if service is not None else None,
+                rejected_outer_us=rejected)
+
+
+def outer_breakdown(directory, session_id, ready_us):
+    """Missing service evidence must not turn an incomplete outer clock into a score error."""
+    try:
+        return mcp_breakdown(directory, session_id, None, ready_us)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
+        return None
+
+
 def capture(directory, session_id, *, sessions=None):
     """Extract anonymized metrics. Missing rollout data never invalidates delivery."""
-    ready = answer_ready_ms(directory, session_id) if (directory / 'final.txt').is_file() else None
-    counters = diagnostics.collect(event for event, _ in _events(directory))
-    service = None
+    ready, ready_us, counters = event_metrics(directory, session_id)
+    service = breakdown = None
     if ready:
         try:
             if sessions is None:
                 sessions = Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')) / 'sessions'
-            service = _service(directory, session_id, sessions, ready * 1000)
+            # Milliseconds are for the delivery score. Tool intervals use the original clock.
+            service = _service(directory, session_id, sessions, ready_us)
         except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError, RuntimeError):
             pass  # Never substitute outer time or zero for missing service measurements.
-    return dict(answer_ready_ms=ready, tool_timing=service, diagnostics=counters)
+        breakdown = (mcp_breakdown(directory, session_id, service, ready_us)
+                     if service else outer_breakdown(directory, session_id, ready_us))
+    return dict(answer_ready_ms=ready, answer_ready_us=ready_us, tool_timing=service,
+                diagnostics=counters, mcp_breakdown=breakdown)
