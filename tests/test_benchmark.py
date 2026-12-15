@@ -92,6 +92,10 @@ class SimpleSessionTests(unittest.TestCase):
                 delivered = (output / source.stem / 'prompt.txt').read_text()
                 self.assertEqual(batch['prompt_sha256'][source.stem], simple_benchmark.digest(delivered))
                 self.assertNotIn('本批无需实时预览', delivered)
+                self.assertIn('前台可能是上一题的 App', delivered)
+                self.assertIn('进入目标后再核对', delivered)
+                self.assertIn('保留旧草稿', delivered)
+                self.assertIn('只释放本次拥有的连接', delivered)
                 self.assertIn('## 任务', task)
                 self.assertIn('## 成功条件', task)
                 self.assertTrue(delivered.endswith(task.strip() + '\n'))
@@ -99,6 +103,26 @@ class SimpleSessionTests(unittest.TestCase):
                 self.assertNotIn('@@', delivered)
                 self.assertNotIn('Probe', task)
                 self.assertNotIn('--mode', delivered)
+
+    def test_custom_tool_keeps_shared_safety_rules_and_exact_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'plan'
+            prefix = Path(tmp) / 'tool.txt'
+            prefix.write_text('Custom tool. 初态不符时停止。', encoding='utf-8')
+            subprocess.run([sys.executable, str(DIRECTORY / 'simple.py'), '--dry-run',
+                            '--cases', 'T04', 'T08', 'T10', '--tool-prompt', str(prefix),
+                            '--output', str(out)], capture_output=True, check=True)
+            batch = json.loads((out / 'batch.json').read_text())
+            for name in batch['tasks']:
+                prompt = (out / name / 'prompt.txt').read_text()
+                task = (DIRECTORY / 'simple-prompts' / (name + '.md')).read_text().strip()
+                self.assertTrue(prompt.startswith(prefix.read_text()))
+                self.assertTrue(prompt.endswith(task + '\n'))
+                self.assertEqual(simple_benchmark.digest(prompt), batch['prompt_sha256'][name])
+                guide = prompt[:-len(task)-1]
+                for rule in ('切换到本题 App', '保留旧草稿', '完整 session', '核对本次连接回执',
+                             '新的只读观察', '不绕过审批', '绝不重发', '交接状态：uncertain'):
+                    self.assertIn(rule, guide)
 
     def test_metrics_do_not_double_count_items_or_claim_success(self):
         metrics = simple_benchmark.Metrics()

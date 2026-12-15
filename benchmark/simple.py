@@ -18,10 +18,12 @@ import threading
 import time
 
 if __package__:
+    from . import home_evidence, isolation, managed, runtime_identity
     from .capture import capture
     from .runtime_identity import RuntimeIdentity
     from .evidence import archive, live_lock, save
 else:
+    import home_evidence, isolation, managed, runtime_identity
     from capture import capture
     from runtime_identity import RuntimeIdentity
     from evidence import archive, live_lock, save
@@ -36,7 +38,13 @@ T18-settings-search T19-contacts-draft T20-rednote-refine-search T21-rednote-int
 T22-instagram-interact T23-alibaba-compare T24-amazon-compare T25-wechat-send T26-whatsapp-send
 """.split()}
 EXTERNAL = {'T21', 'T22', 'T25', 'T26'}
-REPORT = """从当前页面开始，只操作任务指定的测试对象。不要更改工具配置或读取其他测试会话。
+CONTINUOUS = """从当前页面开始。前台可能是上一题的 App。若能保留旧草稿和其他数据且无未决操作，可直接切换到本题 App。
+进入目标后再核对账号、对象和任务初态。若切换会影响旧数据或目标初态不符，保留现场并停止。"""
+REPORT = """只操作本题授权的测试对象，已确认的事项无需重复询问。只有本轮明确授权且核实归属后，才可处理已有测试数据。
+不要更改工具配置或读取其他测试会话。观察、操作和断开时原样使用本次连接回执的完整 session（如有）。
+标识无效时核对本次连接回执，不猜测或借用其他连接。确认归属后用正确标识只读核实当前状态，不重放输入。
+切换页面后，若首图未稳或目标不明确，先用新的只读观察核对页面标题、控件位置和遮挡，再决定是否操作。
+证据仍不足或审批拒绝时停止相关操作并说明原因，不绕过审批。
 保留任务结果，将可核对的截图和回执放在当前工作目录的 evidence/ 下。只释放本次拥有的连接。
 若输入结果不确定，停止后核对，绝不重发。未登录、连接失败或内容未加载不能当作查无结果。
 简述结果、阻塞原因和证据路径。只根据本次可用的工具和回执填写以下各行，未知写 unknown。
@@ -66,14 +74,19 @@ def agent_report(final):
     text = re.sub(r'(?m)^[ \t]*(?:[-*+] |\d+\. )?', '', text)
     text = text.replace('**', '').replace('`', '')
     fields = {'实际控制模式': 'mode', 'CLI 版本': 'cli_version', 'CLI SHA256': 'cli_sha256',
-              '插件版本': 'plugin_version', '预热请求': 'prewarm', '实际取帧来源': 'frame_source',
+              '插件版本': 'plugin_version', '预热请求': 'prewarm', '实际取帧来源': 'frame_source', '环境状态': 'environment', '初态证据': 'setup_frames',
               '预览回退': 'preview_fallback', '交接状态': 'handoff'}
     report = {}
     for line in text.strip().splitlines():
         label, _, value = line.replace('：', ':', 1).partition(':')
         key = fields.get(label.strip())
-        if key and (value.strip() or key == 'handoff'):
+        if key and (value.strip() or key in ('handoff', 'environment', 'setup_frames')):
             report[key] = report.get(key, '') + (' | ' if key in report else '') + value.strip()
+    if 'environment' in report:
+        tail = [line.strip() for line in text.splitlines() if line.strip()]
+        if len(tail) < 2 or not re.fullmatch(r'环境状态\s*[:：]\s*ready', tail[-2]):
+            if report['environment'] == 'ready':
+                report['environment'] = 'invalid'
     if not re.search(r'(?m)^交接状态[ \t]*[:：][ \t]*safe\Z', text.strip()):
         report['handoff'] = 'uncertain'
     return report
@@ -193,14 +206,34 @@ def command(args, workspace, final):
     return argv + ['-']
 
 
-def run_case(args, directory, prompt, lock_fd):
-    workspace = Path(tempfile.mkdtemp(prefix='iphone-task-'))
+def discover(expected=None, *, wired=False):
+    # Run before starting an isolated agent, outside the measured task.
+    cli = os.environ.get('IPHONE_USE_CLI') or shutil.which('iphone-use') or str(Path.home()/'.local/bin/iphone-use')
+    response = subprocess.run([cli, 'devices'], capture_output=True, check=True, timeout=45)
+    discovery = json.loads(response.stdout)
+    if discovery.get('ok') is not True:
+        raise ValueError('device_discovery_failed')
+    return managed.select_device(discovery, expected, wired=wired)
+
+
+def run_case(args, directory, prompt, lock_fd, *, boundary=None, manager=None, target=None, initial=None):
+    workspace = Path(tempfile.mkdtemp(prefix='iphone-task-')).resolve()
+    if target:
+        save(workspace / 'target.json', dict(device=target))
+    if initial:
+        baseline = workspace / 'initial_state'
+        baseline.mkdir(mode=0o700)
+        for n, (nodes, png) in enumerate(initial, 1):
+            save(baseline / f'{n:02d}.json', dict(nodes=nodes))
+            (baseline / f'{n:02d}.png').write_bytes(png)
     argv = command(args, workspace, directory / 'final.txt')
     record = dict(started_at=utc(), command=argv, workspace=str(workspace),
                   prompt_sha256=digest(prompt),
                   model_requested=args.model, effort_requested=args.effort,
                   iphone_use_config_before=phone_configuration(),
-                  model_observed=None, task_verdict=None, status='running')
+                  model_observed=None, task_verdict=None, agent_report={}, status='running')
+    if boundary is not None:
+        record['isolation'] = boundary
     save(directory / 'session.json', record)
     metrics = Metrics()
     identity = RuntimeIdentity()
@@ -215,6 +248,13 @@ def run_case(args, directory, prompt, lock_fd):
     previous = signal.signal(signal.SIGINT, stop_after_case)
     started = time.monotonic()
     try:
+        if manager:
+            manager.begin(workspace, record, stopping=lambda: stopped)
+            manager.trace['setup_s'] = time.monotonic() - started
+            identity.versions.add((manager.trace['cli_version'], str(manager.cli)))
+            save(directory / 'session.json', record)
+            if stopped:
+                raise ValueError('interrupted_setup')
         with (directory / 'stderr.log').open('w') as stderr, (directory / 'events.jsonl').open('wb') as raw, \
                 (directory / 'event-times.jsonl').open('w') as timestamps:
             # A separate process group keeps Ctrl-C from blindly interrupting phone input.
@@ -275,19 +315,39 @@ def run_case(args, directory, prompt, lock_fd):
                  and not metrics.result()['unfinished_tool_item_ids']
                  and bool(metrics.thread_id) and metrics.invalid_lines == 0)
         report = agent_report(directory / 'final.txt')
-        record.update(metrics.result(), ended_at=utc(), elapsed_s=time.monotonic() - started,
-                      exit_code=code, stop_requested=stopped,
-                      agent_report=report, tool_mode_reported=report.get('mode'),
+        record.update(metrics.result(), exit_code=code, agent_report=report, tool_mode_reported=report.get('mode'),
                       status='session_completed' if clean else 'session_error')
-        record['evidence'] = archive(workspace, directory)
-        if clean and report.get('handoff') == 'safe':
-            shutil.rmtree(workspace)
+        if manager:
+            manager.trace['agent_s'] = time.monotonic() - started - manager.trace['setup_s']
+        if (manager and clean and not stopped and report.get('environment') == 'ready'
+                and report.get('handoff') == 'safe'):
+            if configuration_changed(record['iphone_use_config_before'], phone_configuration()) is not False:
+                raise ValueError('configuration_changed')
+            manager.finish(directory, record, stopping=lambda: stopped)
     except Exception as error:
-        record.update(metrics.result(), ended_at=utc(), elapsed_s=time.monotonic() - started,
-                      status='session_error', recorder_error=str(error), stop_requested=stopped)
+        record.update(metrics.result(), status='session_error', recorder_error=str(error))
     finally:
-        # From here Ctrl-C exits normally, including during fsync or between cases.
-        signal.signal(signal.SIGINT, previous)
+        if manager:
+            try:
+                manager.release()
+            except Exception as error:
+                record.update(status='session_error', release_error=str(error))
+        record.update(ended_at=utc(), elapsed_s=time.monotonic() - started)
+        if manager and 'agent_s' in manager.trace:
+            manager.trace['finish_s'] = record['elapsed_s'] - manager.trace['agent_s'] - manager.trace['setup_s']
+        # Persist release even if an interrupt arrives during the bounded archive copy.
+        # Never advertise a usable handoff until all checks have finished.
+        try:
+            record.update(continue_batch=False, stop_requested=stopped)
+            save(directory / 'session.json', record)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        try:
+            record['evidence'] = archive(workspace, directory)
+            if record['status'] == 'session_completed' and record['agent_report'].get('handoff') == 'safe':
+                shutil.rmtree(workspace)
+        except Exception as error:
+            record.update(status='session_error', recorder_error=str(error))
         record['stop_requested'] = stopped
         record['runtime_identity'] = identity.result()
         record['workspace_retained'] = workspace.exists()
@@ -297,7 +357,12 @@ def run_case(args, directory, prompt, lock_fd):
         record['continue_batch'] = (record['status'] == 'session_completed' and not stopped
                                     and record['iphone_use_config_changed'] is not True
                                     and record['agent_report'].get('handoff') == 'safe')
-        if record['status'] == 'session_completed':
+        if boundary is not None and record['status'] == 'session_completed':
+            try:
+                home_evidence.check_scored_transport(directory, record)
+            except ValueError as error:
+                record.update(continue_batch=False, transport_error=str(error))
+        if record['status'] == 'session_completed' and 'transport_error' not in record:
             try:
                 sample = capture(directory, record['session_id'])
                 save(directory / 'telemetry.json', dict(sample, session_id=record['session_id']))
@@ -315,6 +380,10 @@ def main():
     parser.add_argument('--allow-external', action='store_true', help='Allow explicitly selected comments/messages')
     parser.add_argument('--tool-prompt', type=Path,
                         default=Path(__file__).with_name('simple-tool.txt'))
+    parser.add_argument('--isolation-prompt', type=Path, metavar='FILE',
+                        help='Use unscored iphone-use setup and reset sessions under this private scope')
+    parser.add_argument('--environment-device', metavar='UDID',
+                        help='Let the executor own unscored wired Standard sessions using IPHONE_USE_CLI')
     parser.add_argument('--output', type=Path, required=True, help='New output directory; never resumes')
     parser.add_argument('--codex', default='codex')
     parser.add_argument('--model', default='gpt-6.1-sol')
@@ -330,10 +399,15 @@ def main():
         parser.error('Select distinct T01–T26 IDs. --cases all requires --dry-run')
     if EXTERNAL.intersection(cases) and not (args.dry_run or args.allow_external):
         parser.error('Public interactions and messages require explicit --cases and --allow-external')
+    if args.isolation_prompt and EXTERNAL.intersection(cases):
+        parser.error('Isolated batches exclude external actions')
+    if args.environment_device is not None and (not args.isolation_prompt or not re.fullmatch(
+            r'[A-Za-z0-9-]+', args.environment_device) or args.environment_device.startswith('-')):
+        parser.error('--environment-device requires a device ID and --isolation-prompt')
     try:
         with nullcontext() if args.dry_run else live_lock() as lock_fd:
             return batch(args, cases, lock_fd)
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Batch stopped: {error}\n')
 
 
@@ -341,21 +415,46 @@ def batch(args, cases, lock_fd):
     tool = args.tool_prompt.read_text(encoding='utf-8').strip()
     if not tool:
         raise ValueError('Empty tool instructions')
-    prompts = {}
+    policy = args.isolation_prompt.read_text(encoding='utf-8').rstrip() if args.isolation_prompt else None
+    specs = isolation.load_specs()['tasks'] if policy is not None else {}
+    if policy and isolation.task_scope(policy):
+        tool += '\n' + isolation.task_scope(policy)
+    prompts, tasks = {}, {}
     for case in cases:
         key = TASKS[case]
         task = (Path(__file__).with_name('simple-prompts') / (key + '.md')).read_text(encoding='utf-8').strip()
         if not task.startswith('# ' + case + ' ') or '## 成功条件' not in task:
             raise ValueError(f'Invalid task: {key}')
-        prompts[key] = f'{tool}\n\n{REPORT}\n\n{task}\n'
+        tasks[key] = task
+        start = isolation.start(specs[case]) if specs else CONTINUOUS
+        prompts[key] = f'{tool}\n\n{start}\n{REPORT}\n\n{task}\n'
     args.codex = shutil.which(args.codex) or args.codex
     args.output = args.output.resolve()
+    device_id = args.environment_device
+    protocol = managed.PROTOCOL if device_id else isolation.PROTOCOL
+    operator = managed.INTRO if device_id else isolation.OPERATOR
+    phases = isolation.prepare(policy, tasks, args.output, specs, operator=operator) if policy is not None else {}
+    options = {}
+    if phases:
+        options['isolation'] = dict(protocol=protocol, policy_sha256=isolation.policy_hash(policy, specs, protocol, operator),
+                                    prompt_sha256={k: digest(v) for k, v in phases.items()})
+    if device_id and not args.dry_run:
+        cli = Path(os.environ.get('IPHONE_USE_CLI', ''))
+        if not cli.is_absolute() or not cli.is_file() or not os.access(cli, os.X_OK):
+            raise ValueError('Set IPHONE_USE_CLI to an absolute executable for the environment')
+        cli = cli.resolve()
+        cli_sha = runtime_identity._sha(cli)
+        options['isolation'].update(device=device_id, cli_sha256=cli_sha)
+    device = device_id
+    if phases and not args.dry_run and not device_id:
+        device = discover()
+        options['isolation']['device'] = device
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     # Freeze the complete batch before dispatch. Send these same in-memory strings even
     # if another checkout or a later session changes the files on disk.
-    for key, prompt in prompts.items():
+    for key, prompt in {**prompts, **phases}.items():
         directory = args.output / key
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o700, parents=True)
         (directory / 'prompt.txt').write_text(prompt, encoding='utf-8')
         if args.dry_run:
             save(directory / 'command.example.json', command(args, Path('/NEW/WORKSPACE'), directory / 'final.txt'))
@@ -366,14 +465,79 @@ def batch(args, cases, lock_fd):
          model_requested=args.model, effort_requested=args.effort, profile=args.profile,
          approve_for_me=args.approve_for_me, allow_external=args.allow_external, tasks=list(prompts),
          iphone_use_config=None if args.dry_run else phone_configuration(), iphone_use_mode_override=None,
-         prompt_sha256={k: digest(v) for k, v in prompts.items()}, dry_run=args.dry_run))
+         prompt_sha256={k: digest(v) for k, v in prompts.items()}, dry_run=args.dry_run, **options))
     if args.dry_run:
         print(f'Prompts prepared: {args.output}')
         return 0
-    results = []
-    for key, prompt in prompts.items():
+    results, environment = [], []
+    used = set()
+    initial = None
+    last_app = None
+    app_cache = {}
+
+    def summary():
+        extra = {'environment': environment} if phases else {}
+        save(args.output / 'summary.json', dict(planned=len(prompts), sessions_recorded=len(results),
+             sessions_completed=sum(r['status'] == 'session_completed' for r in results),
+             task_verdicts='not graded', results=results, **extra))
+
+    def validate(directory, result, *, first):
+        nonlocal device, last_app
+        try:
+            device, last_app = isolation.ready(directory, result, first=first, device=device,
+                                               used=used, previous_app=last_app)
+        except (ValueError, OSError) as error:
+            print(f'Isolation stopped at {directory.name}: {error}', flush=True)
+            return False
+        return True
+
+    def prepare(index):
+        nonlocal initial
+        path = f'environment/{index:02d}'
+        print(f'{path}: checking environment (unscored)', flush=True)
+        folder = args.output / path
+        extra = dict(initial=initial)
+        if device_id:
+            names = [specs[case]['app'] for case in cases[max(0, index-1):index+1]]
+            prior = (args.output / results[-1]['case'], results[-1]) if results else None
+            extra['manager'] = managed.Environment(device_id, cli, cli_sha, names, last_app, app_cache, prior=prior)
+        else:
+            extra['target'] = discover(device) if index else device
+        record = run_case(args, folder, phases[path], lock_fd, **extra)
+        if record.get('recorder_error') or record.get('release_error'):
+            print(f'{path}: check session.json for setup, verification or release error', flush=True)
+        if device_id and 'executor' not in record:
+            record['continue_batch'] = False
+        ok = validate(folder, record, first=False)
+        initial = None
+        if ok and index < len(cases):
+            case = cases[index]
+            try:
+                initial = isolation.setup_evidence(folder, record, case, specs[case]['app'])
+            except (ValueError, KeyError, OSError, TypeError, AttributeError) as error:
+                ok = False
+                record.update(continue_batch=False, setup_error=str(error))
+                save(folder / 'session.json', record)
+                print(f'{path}: invalid initial evidence, stopping before {case}', flush=True)
+        environment.append(dict(path=path, session_id=record['session_id'], ready=ok,
+                                reported=record['agent_report'].get('environment'),
+                                elapsed_s=record.get('elapsed_s')))
+        summary()
+        return ok
+
+    if phases and not prepare(0):
+        return 1
+    for i, (key, prompt) in enumerate(prompts.items()):
         print(f'{key}: starting a fresh Codex CLI session', flush=True)
-        result = run_case(args, args.output / key, prompt, lock_fd)
+        directory = args.output / key
+        boundary = None
+        if phases:
+            discover(device, wired=bool(device_id))
+            boundary = dict(protocol=protocol, device=device, policy_sha256=options['isolation']['policy_sha256'],
+                            before=environment[-1]['session_id'], after=None, status='pending')
+        result = run_case(args, directory, prompt, lock_fd, boundary=boundary, target=device)
+        if result.get('transport_error'):
+            print(f'{key}: {result["transport_error"]}. No tool score.', flush=True)
         result['case'] = key
         runtime = result['runtime_identity']
         plugin = runtime['plugin'] or {}
@@ -382,10 +546,21 @@ def batch(args, cases, lock_fd):
         if result.get('mcp_breakdown'):
             print('MCP (µs)', json.dumps(result['mcp_breakdown']), flush=True)
         results.append(result)
-        save(args.output / 'summary.json', dict(planned=len(prompts), sessions_recorded=len(results),
-             sessions_completed=sum(r['status'] == 'session_completed' for r in results),
-             task_verdicts='not graded', results=results))
         print(f"{key}: {result['status']}; {result['elapsed_s']:.1f}s; session={result['session_id']}", flush=True)
+        if phases:
+            valid = validate(directory, result, first=True)
+            result['continue_batch'] = False
+            save(directory / 'session.json', result)
+            summary()
+            if not valid:
+                boundary['status'] = 'task_blocked'
+            else:
+                restored = prepare(i+1)
+                boundary.update(after=environment[-1]['session_id'],
+                                status='complete' if restored else 'environment_blocked')
+                result['continue_batch'] = restored
+            save(directory / 'session.json', result)
+        summary()
         if not result['continue_batch']:
             print('Stopped. Check the session and phone before another run. No automatic replay.')
             return 1

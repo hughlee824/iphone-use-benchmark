@@ -9,7 +9,7 @@ import stat
 import tempfile
 
 
-MAX_FILES = 64
+MAX_FILES = 256
 MAX_BYTES = 64 * 1024 * 1024
 
 

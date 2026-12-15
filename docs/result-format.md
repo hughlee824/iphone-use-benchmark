@@ -51,6 +51,20 @@ v1.3 计划的 `reference` 参与计划摘要。其 id 标识校准版本，scop
 
 缺少服务计时，或所有请求均被审批拒绝时，服务耗时与服务外耗时均为 `null`。没有可核对的请求或外层时序不可靠时，分项为 `null`。Pilot 回放在 `mcp_service` 口径下从事件和服务记录重算分项，兼容未保存此字段的旧日志。轮内任一题缺测，该项合计显示为「—」。
 
+### 主屏隔离记录
+
+使用 `--isolation-prompt` 时，`batch.json` 的 `isolation` 记录协议、策略摘要和独立的环境提示摘要，真机批次还记录目标设备。环境会话按执行顺序写到 `environment/00/`、`environment/01/` 等私有目录，沿用任务会话证据格式。策略摘要覆盖环境指引、私有说明和任务初态与复原规则，不包含输出路径。不要公开原始提示或证据。
+
+准备下题的环境会话在 `session.json` 的 `agent_report.setup_frames` 中记录题号和观察编号，如 `T18 o2 o4`。保留该阶段的原始截图、AX 和应用查询回执，下一次环境会话临时使用的 `initial_state/` 只含[所选截图和 AX 节点](protocol.md#初态与复原)。
+
+`summary.json` 的 `environment` 单列各阶段路径、会话 ID、是否通过、环境会话报告的状态和耗时。`reset_blocked` 表示上题复原受阻，`setup_blocked` 表示下题准备受阻。任一项未通过都会阻止下一题，不能据此推断业务任务失败。任务计数、双评分、模型调用和工具计时仅取任务目录。环境会话可同时承担上一题复原和下一题准备，计算整批耗时时只加一次。
+
+`home-v2` 的环境 `session.json` 在 `executor` 下记录设备、CLI 摘要、目标应用、逐次原生调用的耗时和证据路径、是否确认释放。完整阶段的 `setup_s`、`agent_s`、`finish_s` 分别为建连及交接准备、环境 Agent 进程、结束核验和释放耗时，三者之和等于 `elapsed_s`。其中已含原生调用时间。环境 `mcp_breakdown` 仅覆盖环境 Agent 的 MCP 调用，不能代替阶段总耗时。启动失败时可没有会话 ID 或分段时间，检查 `recorder_error` 与 `release_error`，不要记为零耗时。
+
+每题 `session.json` 的 `isolation.before` 和 `after` 分别关联前后环境会话。`pending` 表示检查尚未结束，`task_blocked` 表示任务起点或交接检查未通过，`environment_blocked` 表示后续环境检查未通过。只有 `complete` 才能进入独立回放，业务成败仍由证据复核决定。首题准备失败时没有计分会话。
+
+收到中断请求时，执行器等待当前会话收尾。`home-v2` 先尝试释放本阶段自建的连接，将释放回执信息或错误写入 `session.json`，再归档证据。中断时 `continue_batch` 保持 `false`。`recorder_error` 为 `home_not_dispatched` 表示回执明确按键未发出，`unconfirmed_home` 表示按键回执不满足确认条件。两者都会停止交接，不自动重按。计分任务若出现 `transport_error`，表示无法确认计时的 MCP 调用覆盖了全部手机操作。批次停止，该次不计工具分，不补零。
+
 ## 单组真机回放
 
 真机执行器的 iphone-use 适配器在 `runtime_identity` 记录以下本地证据，其他工具可沿用同一版本和摘要字段。
@@ -60,6 +74,8 @@ v1.3 计划的 `reference` 参与计划摘要。其 id 标识校准版本，scop
 - 首次成功回执采样，结束时复核文件。仅 shell 调用、无进程可见性或文件变化等情况，缺失项为 null，不从安装列表猜测。执行器不据此更改交接或自动切换版本。单组回放沿用身份一致性检查，新记录按实测字段核对，旧记录仍按自报信息核对，不能混用。这些文件摘要描述采样时的磁盘内容，无法证明复用的常驻进程也运行相同代码。模型和推理强度沿用请求参数。
 
 `replay ROOT --reference REF --output OUT` 的 REF 是独立的 reference 对象，OUT 需为源批次外新目录。ROOT 含 R1、R2 等连续轮次，每轮使用执行器原目录名 Txx-*，保留 session.json、prompt.txt、final.txt、events.jsonl、event-times.jsonl。ROOT/reports/results.csv 每条记录包含 round、task、verified_success（0 或 1）和 answer_s（秒，精确到毫秒）。由复核人员提供独立成功判定，回放校验最终消息、提示一致性和安全交接，不重新判读业务内容。
+
+隔离回放须完整保留每轮的原始目录。例如 `R1/` 下须有 `batch.json`、全部 `environment/NN/` 和各题 `Txx-*/`，包括各自的 `evidence/`。回放按批次顺序重新核对提示摘要、前后会话、设备、主屏观察、初态证据、计分调用和释放回执。核对通过仅说明这些记录相符，无法证明每个动作都真实发生或业务成功。旧版连续任务可单独回放，允许缺少 `batch.json`。不同隔离协议、策略或连续任务不能混为一组。
 
 服务口径优先读取本任务 telemetry.json，旧会话缺文件时只读匹配的本机 Codex 日志。只接受同一会话唯一的 `.jsonl` 或 `.jsonl.zst`，压缩文件流式读取。缺少[解压支持](../README.md)、调用编号重复或无法对应时，服务耗时留空。主机口径还需 ROOT/reports/tool-timing/calls.csv，每次调用一行，列为 round、task、seq、tool、match、outer_s、inner_s、host_s。match 取 lifecycle、request、observation 或 rejected。由已归档的诊断和调用顺序核对生成，拒绝和生命周期无 host_s。自建连接必须有 connect 和 disconnect。只有首条连接回执同时确认复用和借用归属时才接受省略 disconnect。回放不操作设备，不读取在线服务，不发布排名。日志和计时文件只放在本地忽略目录。
 

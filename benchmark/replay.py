@@ -1,13 +1,15 @@
 """Read a single reviewed Pilot batch. This never creates a fictitious A/B opponent."""
 from collections import defaultdict
 import csv
+from datetime import datetime
 import re
 from statistics import stdev
 
-from . import capture, diagnostics, dual, timing
+from . import capture, diagnostics, dual, home_evidence, isolation, managed, timing
 from .evidence import save
 from .plan import SUITES, SCORING_VERSION, weighting, load_specs
 from .results import read_json, require, sha
+from .simple import agent_report
 
 
 def _csv(path):
@@ -59,6 +61,72 @@ def _log(folder, session, scope, recorded):
     return record['timing_ms'], facts
 
 
+def _check_isolation(directory, records, identity, used, device):
+    """Replay the live handoffs in frozen task order, independently of the review CSV."""
+    batch = read_json(directory / 'batch.json')
+    policy = batch['isolation']
+    tasks = batch['tasks']
+    require(batch['dry_run'] is False and len(tasks) == len(records) and set(tasks) == records.keys()
+            and all(policy[k] == v for k, v in identity['isolation'].items()), 'Wrong isolation batch')
+    catalog = load_specs()['tasks']
+    executor = policy['protocol'] == managed.PROTOCOL
+    if executor:
+        require(policy['cli_sha256'] == identity['cli_sha256'], 'Different isolation CLI')
+    if device is None:
+        device = policy.get('device')
+    previous_app = ended = None
+
+    def check(key, record, first):
+        nonlocal previous_app, device, ended
+        folder = directory / key
+        expected = (batch if first else policy)['prompt_sha256'][key]
+        report = agent_report(folder / 'final.txt')
+        start = datetime.fromisoformat(record['started_at'])
+        finish = datetime.fromisoformat(record['ended_at'])
+        require(start.tzinfo and finish.tzinfo and (ended is None or ended <= start) and start <= finish,
+                'Overlapping or reordered isolation sessions')
+        ended = finish
+        sid = record['session_id']
+        require(isinstance(sid, str) and sid and sid.strip() == sid
+                and record['status'] == 'session_completed' and record['continue_batch'] is True
+                and record['agent_report']['handoff'] == report.get('handoff') == 'safe'
+                and (first or report.get('environment') == 'ready')
+                and sha(folder / 'prompt.txt') == record['prompt_sha256'] == expected,
+                'Unverified isolation session')
+        if first:
+            home_evidence.check_scored_transport(folder, record)
+        else:
+            require(('executor' in record) == executor
+                    and (not executor or record['executor']['cli_sha256'] == policy['cli_sha256']),
+                    'Wrong isolation executor')
+        device, previous_app = isolation.ready(folder, record, first=first, device=device,
+                                               used=used, previous_app=previous_app)
+        return report
+
+    # A single environment phase may restore one task and prepare the next.
+    for i, key in enumerate([*tasks, None]):
+        path = f'environment/{i:02d}'
+        environment = read_json(directory / path / 'session.json')
+        report = check(path, environment, False)
+        require(policy.get('device', device) == device, 'Different isolation device')
+        if i:
+            require(records[tasks[i-1]]['isolation']['after'] == environment['session_id'],
+                    'Wrong isolation reset')
+        if key is not None:
+            task = records[key]
+            boundary = task['isolation']
+            require(task['case'] == key and boundary['before'] == environment['session_id']
+                    and boundary.get('device', device) == device, 'Wrong isolation setup')
+            # The first isolated batches did not select preparation frames.
+            if ('device' in boundary or 'setup_frames' in report
+                    or 'setup_frames' in environment['agent_report']):
+                require(report.get('setup_frames') == environment['agent_report'].get('setup_frames'),
+                        'Setup evidence disagrees with final message')
+                isolation.setup_evidence(directory / path, environment, key[:3], catalog[key[:3]]['app'])
+            check(key, task, True)
+    return device
+
+
 def load(root, reference):
     tasks = SUITES['pilot-6']
     dual.check_reference(reference, tasks)
@@ -69,6 +137,7 @@ def load(root, reference):
         for c in _csv(root / 'reports/tool-timing/calls.csv'):
             calls[c['round'], c['task']].append(c)
     seen, sessions, prompts, rows = set(), set(), {}, []
+    isolated = defaultdict(dict)
     identity = None
     for result in _csv(root / 'reports/results.csv'):
         r, t = result['round'], result['task']
@@ -98,10 +167,19 @@ def load(root, reference):
             if name in current:
                 require(isinstance(current[name], str) and re.fullmatch(r'[a-fA-F0-9]{64}', current[name]),
                         'Missing or mixed benchmark subjects: invalid digest')
+        require(all(isinstance(v, str) and v.strip() and v != 'unknown' for v in current.values()),
+                'Missing or mixed benchmark subjects')
+        if 'isolation' in session:
+            boundary = session['isolation']
+            require(isinstance(boundary, dict) and boundary.get('status') == 'complete'
+                    and boundary.get('protocol') in (isolation.PROTOCOL, managed.PROTOCOL)
+                    and isinstance(boundary.get('policy_sha256'), str)
+                    and re.fullmatch(r'[0-9a-f]{64}', boundary['policy_sha256']), 'Invalid isolation policy')
+            current['isolation'] = {k: boundary[k] for k in ('protocol', 'policy_sha256')}
+            isolated[folder.parent][folder.name] = session
         if identity is None:
             identity = current
-        require(current == identity and all(isinstance(v, str) and v.strip() and v != 'unknown'
-                                            for v in current.values()), 'Missing or mixed benchmark subjects')
+        require(current == identity, 'Missing or mixed benchmark subjects or isolation policies')
         times, facts = _log(folder, sid, reference['scope'], calls.pop((r, t), []))
         require(times['answer_ready'] == round(float(result['answer_s']) * 1000), 'Delivery mismatch')
         row = dict(task_id=t, attempt_id=f'{t}-R{int(r):02d}', repetition=int(r),
@@ -113,16 +191,33 @@ def load(root, reference):
     require(recorded == {f'R{i+1}' for i in range(n)}, 'Unreviewed or missing round directories')
     require(n and seen == {(str(i+1), t) for i in range(n) for t in tasks} and not calls,
             'Incomplete or extra Pilot rounds')
+    # Legacy rounds may have no manifest. A frozen isolation policy cannot be
+    # downgraded to a continuous run by dropping every task's boundary.
+    for name in recorded:
+        directory = root / name
+        manifest = directory / 'batch.json'
+        if directory not in isolated and manifest.is_file():
+            require('isolation' not in read_json(manifest), 'Missing task isolation records')
+    used, device = set(), None
+    for directory, records in isolated.items():
+        try:
+            device = _check_isolation(directory, records, identity, used, device)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ValueError(f'Invalid isolation evidence for {directory.name}: {error}') from error
     return rows, identity
 
 
 def render(s):
     meta = s['identity']
     info = s['summary']
+    isolation = meta.get('isolation')
+    mode = (f"主屏隔离 · {isolation['protocol']} · 策略 SHA-256 `{isolation['policy_sha256']}`"
+            if isolation else '连续执行（未记录主屏隔离）')
     lines = ['# Pilot 6 · 真机日志回放', '',
              f"iphone-use {meta['cli']} · {meta['model']} · {meta['effort']} · {meta['mode']}",
              f"CLI SHA-256 `{meta['cli_sha256']}` · 插件 {meta['plugin']} "
              f"SHA-256 `{meta.get('plugin_sha256', '旧记录未采集')}`",
+             '', mode,
              '', f"评分 v{s['scoring_version']} · {s['reference']['scope']} · {s['reference']['id']}",
              '', '采用既有业务复核结果。每题分别按冻结参照计算体验分和工具分，六题等权。仅用于重复性分析。',
              '', '| 轮次 | 独立成功 | 体验分 | 工具分 | 交付合计（秒） | 工具合计（秒） |',
