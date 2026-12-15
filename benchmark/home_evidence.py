@@ -55,10 +55,14 @@ def _request_key(reply):
         if part.get('session', reply.get('session')) != reply.get('session'):
             raise ValueError('Cross-session receipt')
     observed = observation.get('result') or {}
+    cleanup = diagnostics._obj(result.get('cleanup'))
+    # Keep missing or malformed flags distinct from either boolean (0 == False, 1 == True).
+    flags = (cleanup.get('shutdownAcknowledged'), cleanup.get('connectionsClosed'), cleanup.get('releaseUncertain'))
+    release = tuple(flag if type(flag) is bool else None for flag in flags)
     return (reply.get('session'), observed.get('observation'), action.get('id'),
             observation.get('id'), action.get('outcome'), 'action' in reply, reply.get('ok'),
             reply.get('reused'), reply.get('hostPid'), result.get('sessionGeneration'),
-            result.get('reason'), diagnostics._obj(result.get('backend')).get('sessionGeneration'))
+            result.get('reason'), diagnostics._obj(result.get('backend')).get('sessionGeneration'), release)
 
 
 def _extra_control(reply, observed):

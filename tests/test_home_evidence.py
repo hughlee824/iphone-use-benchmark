@@ -187,6 +187,26 @@ class HomeEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'MCP control coverage'):
             self.scored(call)
 
+    def test_scored_transport_checks_archived_disconnect_cleanup(self):
+        reply = self.disconnect['result']
+        reply['id'] = 'close'
+        result = reply['result']
+        result.update(reason='disconnect', requestID='close')
+        raw = dict(reply)
+        reply.update(agentSummary={'automaticReplayAllowed': False},
+                     artifacts=dict(receipt=self.archive_receipt('disconnect', raw)))
+        self.scored()
+
+        for cleanup in [dict(self.cleanup, releaseUncertain=True), dict(self.cleanup, shutdownAcknowledged=False),
+                        dict(self.cleanup, connectionsClosed=False), dict(self.cleanup, releaseUncertain=0),
+                        dict(self.cleanup, shutdownAcknowledged=1),
+                        dict(shutdownAcknowledged=True, releaseUncertain=False)]:
+            with self.subTest(cleanup=cleanup):
+                self.record['evidence'].pop()
+                self.archive_receipt('disconnect', dict(raw, result=dict(result, cleanup=cleanup)))
+                with self.assertRaisesRegex(ValueError, 'MCP control coverage'):
+                    self.scored()
+
     def test_scored_transport_binds_raw_session_and_prevents_receipt_reuse(self):
         files = dict(receipt=self.archive_receipt('action', dict(session='other', ok=True, outcome='completed')))
         call = self.item('tap', outcome='completed', artifacts=files)

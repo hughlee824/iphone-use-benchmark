@@ -31,7 +31,7 @@ def _events(directory):
             yield json.loads(raw), round(seconds * 1_000_000)
 
 
-def event_metrics(directory, session_id):
+def event_metrics(directory, session_id, *, require_handoff=False):
     """Bind delivery and diagnostics in one pass over the image-bearing event log."""
     path = directory / 'final.txt'
     final = path.read_text(encoding='utf-8').strip() if path.is_file() else ''
@@ -44,11 +44,15 @@ def event_metrics(directory, session_id):
                 if started or not session_id or event['thread_id'] != session_id:
                     raise ValueError('Wrong runner thread')
                 started = True
-            if (event['type'] == 'item.completed' and event['item']['type'] == 'agent_message'
-                    and final and event['item']['text'].strip() == final):
-                if not started:
-                    raise ValueError('Answer outside runner thread')
-                matches.append(stamp)
+            if require_handoff and event['type'] in ('turn.failed', 'error'):
+                raise ValueError('Failed environment session')
+            if event['type'] == 'item.completed' and event['item']['type'] == 'agent_message':
+                if require_handoff and matches:
+                    raise ValueError('Agent message after reported handoff')
+                if final and event['item']['text'].strip() == final:
+                    if not started:
+                        raise ValueError('Answer outside runner thread')
+                    matches.append(stamp)
             yield event
 
     counts = diagnostics.collect(events())

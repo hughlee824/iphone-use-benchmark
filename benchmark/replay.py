@@ -1,6 +1,7 @@
 """Read a single reviewed Pilot batch. This never creates a fictitious A/B opponent."""
 from collections import defaultdict
 import csv
+import json
 from datetime import datetime
 import re
 from statistics import stdev
@@ -61,6 +62,25 @@ def _log(folder, session, scope, recorded):
     return record['timing_ms'], facts
 
 
+def _check_app_queries(folder, record, labels, previous_app, cache):
+    """Rebuild this round's app identities in the same order as Environment.begin."""
+    trace = record['executor']
+    missing = [name for name in dict.fromkeys(labels) if name not in cache]
+    queries = [c for c in trace['calls'] if c['tool'] == 'apps']
+    require(len(queries) == len(missing), 'Unexpected number of application queries')
+    # managed.check already verified successful calls on the owned session.
+    for label, call in zip(missing, queries):
+        raw = home_evidence._artifact(folder, record, call['artifacts']['receipt'], 'receipt.json')
+        cache[label] = home_evidence.app_bundle(json.loads(raw)['result'], label)
+    targets = {name: cache[name] for name in labels}
+    expected = set(targets.values()) | ({previous_app} if previous_app else set())
+    # Older executors recorded only the set of expected bundles.
+    bundles = trace['expected_apps']
+    require(trace.get('target_apps', targets) == targets and isinstance(bundles, list)
+            and len(bundles) == len(expected) and set(bundles) == expected,
+            'Application queries disagree with environment')
+
+
 def _check_isolation(directory, records, identity, used, device):
     """Replay the live handoffs in frozen task order, independently of the review CSV."""
     batch = read_json(directory / 'batch.json')
@@ -74,6 +94,7 @@ def _check_isolation(directory, records, identity, used, device):
         require(policy['cli_sha256'] == identity['cli_sha256'], 'Different isolation CLI')
     if device is None:
         device = policy.get('device')
+    app_cache = {}
     previous_app = ended = None
 
     def check(key, record, first):
@@ -96,6 +117,8 @@ def _check_isolation(directory, records, identity, used, device):
         if first:
             home_evidence.check_scored_transport(folder, record)
         else:
+            ready, _, _ = capture.event_metrics(folder, sid, require_handoff=True)
+            require(ready is not None, 'Missing or conflicting environment final event')
             require(('executor' in record) == executor
                     and (not executor or record['executor']['cli_sha256'] == policy['cli_sha256']),
                     'Wrong isolation executor')
@@ -107,7 +130,11 @@ def _check_isolation(directory, records, identity, used, device):
     for i, key in enumerate([*tasks, None]):
         path = f'environment/{i:02d}'
         environment = read_json(directory / path / 'session.json')
+        prior_app = previous_app
         report = check(path, environment, False)
+        if executor:
+            labels = [catalog[k[:3]]['app'] for k in tasks[max(0, i-1):i+1]]
+            _check_app_queries(directory / path, environment, labels, prior_app, app_cache)
         require(policy.get('device', device) == device, 'Different isolation device')
         if i:
             require(records[tasks[i-1]]['isolation']['after'] == environment['session_id'],

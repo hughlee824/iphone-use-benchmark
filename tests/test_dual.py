@@ -298,9 +298,8 @@ class ReplayTests(unittest.TestCase):
         if setup:
             record['agent_report']['setup_frames'] = setup + ' o1'
         if managed:
-            targets = {load_specs()['tasks'][setup]['app']: app} if setup else {}
             record['executor'] = dict(protocol='home-v2', device='phone', expected_apps=[app], released=True,
-                                      session=session, calls=calls, cli_sha256='a'*64, target_apps=targets)
+                                      session=session, calls=calls, cli_sha256='a'*64)
         return record
 
     def isolate(self, protocol='home-v1', *, legacy=False):
@@ -308,10 +307,24 @@ class ReplayTests(unittest.TestCase):
         keys = [task+'-fixture' for task in SUITES['pilot-6']]
         policy = dict(protocol=protocol, policy_sha256='c'*64)
         operators, prompts = {}, {}
+        catalog, queried = load_specs()['tasks'], set()
         for i, key in enumerate([*keys, None]):
             name = f'environment/{i:02d}'
             env = self.phase(root/name, f'env{i}', 2*i, managed=protocol == 'home-v2',
                              setup=key[:3] if key and not legacy else None)
+            if protocol == 'home-v2':
+                trace = env['executor']
+                labels = [catalog[k[:3]]['app'] for k in keys[max(0, i-1):i+1]]
+                if not legacy:
+                    trace['target_apps'] = dict.fromkeys(labels, 'example.app')
+                if key and labels[-1] not in queried:
+                    queried.add(labels[-1])
+                    receipt = root/name/'evidence/apps/receipt.json'
+                    receipt.parent.mkdir(exist_ok=True)
+                    save(receipt, dict(ok=True, session=trace['session'], result=dict(offset=0, nextOffset=None,
+                         apps=[dict(name=labels[-1], bundleId='example.app')])))
+                    trace['calls'].insert(2, dict(tool='apps', artifacts=dict(receipt=str(receipt)), exit_code=0))
+                    env['evidence'].append(dict(path='apps/receipt.json', sha256=sha(receipt)))
             operators[name] = env['prompt_sha256']
             save(root/name/'session.json', env)
             if key:
@@ -399,6 +412,81 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'isolation'):
                 replay(self.root, self.ref, self.root.parent/'bad')
 
+    def test_environment_requires_its_own_unique_final_event(self):
+        folder = self.root/'R1/environment/00'
+        for protocol in ('home-v1', 'home-v2'):
+            self.isolate(protocol)
+            events, times = folder/'events.jsonl', folder/'event-times.jsonl'
+            original = events.read_text().splitlines()
+            clock = times.read_text().splitlines()
+            blocked = json.loads(original[-1])
+            blocked['item']['text'] = '环境状态：setup_blocked\n交接状态：uncertain'
+            extra = json.dumps(dict(line=len(clock)+1, elapsed_s=4))
+            for case, messages, stamps in [
+                ('empty', [], []),
+                ('conflict', original[:-1]+[json.dumps(blocked)], clock),
+                ('superseded', original+[json.dumps(blocked)], clock+[extra]),
+                ('duplicate', original+[original[-1]], clock+[extra]),
+                ('failed', original+[json.dumps(dict(type='turn.failed'))], clock+[extra]),
+                ('error', original+[json.dumps(dict(type='error'))], clock+[extra]),
+            ]:
+                with self.subTest(protocol=protocol, case=case):
+                    events.write_text(''.join(line+'\n' for line in messages))
+                    times.write_text(''.join(line+'\n' for line in stamps))
+                    with self.assertRaisesRegex(ValueError, 'isolation'):
+                        replay(self.root, self.ref, self.root.parent/f'{protocol}-{case}')
+
+    def test_managed_app_receipts_bind_setup_even_before_mapping_was_recorded(self):
+        folder = self.root/'R1/environment/00'
+        session, receipt = folder/'session.json', folder/'evidence/apps/receipt.json'
+        for legacy in (False, True):
+            self.isolate('home-v2', legacy=legacy)
+            record, raw = read_json(session), read_json(receipt)
+            raw['result']['apps'][0]['bundleId'] = 'other.app'
+            save(receipt, raw)
+            record['evidence'][-1]['sha256'] = sha(receipt)
+            save(session, record)
+            with self.subTest(legacy=legacy), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/f'invalid-{legacy}')
+
+    def test_managed_expected_apps_requires_unique_bundle_list(self):
+        session = self.root/'R1/environment/00/session.json'
+        for legacy in (False, True):
+            self.isolate('home-v2', legacy=legacy)
+            record = read_json(session)
+            for apps in ({'example.app': 'other.app'}, ['example.app', 'example.app']):
+                record['executor']['expected_apps'] = apps
+                save(session, record)
+                with self.subTest(legacy=legacy, apps=apps), self.assertRaisesRegex(ValueError, 'isolation'):
+                    replay(self.root, self.ref, self.root.parent/f'invalid-{legacy}-{len(apps)}')
+
+    def test_managed_mapping_requires_a_query_before_reuse(self):
+        self.isolate('home-v2')
+        root = self.root/'R1/environment'
+        first = root/'00/session.json'
+        original = read_json(first)
+        missing = deepcopy(original)
+        del missing['executor']['calls'][2]
+        save(first, missing)
+        with self.assertRaisesRegex(ValueError, 'isolation'):
+            replay(self.root, self.ref, self.root.parent/'missing')
+        save(first, original)
+        # T03 and T05 share Notes. A cache hit needs no second apps call.
+        again = root/'01/session.json'
+        record = read_json(again)
+        self.assertNotIn('apps', [call['tool'] for call in record['executor']['calls']])
+        self.assertTrue(replay(self.root, self.ref, self.root.parent/'valid')['complete'])
+        record['executor']['target_apps']['notes'] = 'other.app'
+        record['executor']['expected_apps'] = ['other.app']
+        snapshot = again.parent/'evidence/1/snapshot.json'
+        data = read_json(snapshot)
+        data['metadata'].update(axApplicationBundleId='other.app', sourceBundleId='other.app')
+        save(snapshot, data)
+        next(a for a in record['evidence'] if a['path'] == '1/snapshot.json')['sha256'] = sha(snapshot)
+        save(again, record)
+        with self.assertRaisesRegex(ValueError, 'isolation'):
+            replay(self.root, self.ref, self.root.parent/'invalid')
+
     def test_isolation_before_setup_frame_markers(self):
         self.isolate('home-v2', legacy=True)
         self.assertTrue(replay(self.root, self.ref, self.root.parent/'old-isolated')['complete'])
@@ -408,6 +496,10 @@ class ReplayTests(unittest.TestCase):
         folder = self.root/'R1/environment/00'
         report = folder/'final.txt'
         report.write_text(report.read_text().replace('o1', 'o3'))
+        events = folder/'events.jsonl'
+        rows = events.read_text().splitlines()
+        rows[-1] = rows[-1].replace('o1', 'o3')
+        events.write_text('\n'.join(rows)+'\n')
         with self.assertRaisesRegex(ValueError, 'Setup evidence disagrees'):
             replay(self.root, self.ref, self.root.parent/'bad')
         path = folder/'session.json'

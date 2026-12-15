@@ -77,6 +77,8 @@ v1.3 计划的 `reference` 参与计划摘要。其 id 标识校准版本，scop
 
 隔离回放须完整保留每轮的原始目录。例如 `R1/` 下须有 `batch.json`、全部 `environment/NN/` 和各题 `Txx-*/`，包括各自的 `evidence/`。回放按批次顺序重新核对提示摘要、前后会话、设备、主屏观察、初态证据、计分调用和释放回执。核对通过仅说明这些记录相符，无法证明每个动作都真实发生或业务成功。旧版连续任务可单独回放，允许缺少 `batch.json`。不同隔离协议、策略或连续任务不能混为一组。
 
+环境会话的 `final.txt` 必须与同一会话事件日志中最后一条 Agent 消息一致，且只匹配一次。包含 `error` 或 `turn.failed` 事件的环境会话不能交接。`home-v2` 回放按每轮的任务顺序从原始应用查询回执重建 App 映射。同轮重复使用已查过的 App 时无需再次查询。旧批次没有单独保存映射时，仍须核对原始查询与预期应用列表，列表中不得重复记录同一包名。计分会话的 MCP 断开事件和对应归档回执必须对关闭确认、连接关闭和释放是否确定给出一致的布尔值。
+
 服务口径优先读取本任务 telemetry.json，旧会话缺文件时只读匹配的本机 Codex 日志。只接受同一会话唯一的 `.jsonl` 或 `.jsonl.zst`，压缩文件流式读取。缺少[解压支持](../README.md)、调用编号重复或无法对应时，服务耗时留空。主机口径还需 ROOT/reports/tool-timing/calls.csv，每次调用一行，列为 round、task、seq、tool、match、outer_s、inner_s、host_s。match 取 lifecycle、request、observation 或 rejected。由已归档的诊断和调用顺序核对生成，拒绝和生命周期无 host_s。自建连接必须有 connect 和 disconnect。只有首条连接回执同时确认复用和借用归属时才接受省略 disconnect。回放不操作设备，不读取在线服务，不发布排名。日志和计时文件只放在本地忽略目录。
 
 ## 每次执行
