@@ -173,7 +173,7 @@ def check(directory, record):
 
 
 def select_device(discovery, expected=None, *, wired=False):
-    """An isolated agent must never choose between two reachable phones."""
+    """Pin an explicit wired target. Automatic selection must stay unambiguous."""
     candidates = []
     for row in discovery['result']['devices']:
         connection = row['connection']
@@ -183,6 +183,11 @@ def select_device(discovery, expected=None, *, wired=False):
                 connection.get('tunnelState') in ('unavailable', 'disconnected')):
             continue
         candidates.append(row)
+    # home-v1 also passes its previously discovered ID on later checks.
+    # Only home-v2 pins a wired device explicitly with --environment-device.
+    if wired and expected is not None:
+        candidates = [row for row in candidates if row['id'] == expected]
+        require(candidates, 'device_changed')
     require(len(candidates) == 1, 'expected_one_connected_device')
     target = candidates[0]
     device = target['id']
