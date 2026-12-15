@@ -2,13 +2,15 @@
 from collections import defaultdict
 import csv
 import json
+from datetime import datetime
 import re
 from statistics import stdev
 
-from . import capture, diagnostics, dual, timing
+from . import capture, diagnostics, dual, home_evidence, isolation, managed, timing
 from .evidence import save
 from .plan import SUITES, SCORING_VERSION, weighting, load_specs
 from .results import read_json, require, sha
+from .simple import agent_report
 
 
 def _csv(path):
@@ -17,10 +19,8 @@ def _csv(path):
 
 
 def _log(folder, session, scope, recorded):
-    ready = capture.answer_ready_ms(folder, session)
+    ready, ready_us, counts = capture.event_metrics(folder, session)
     require(ready is not None, 'No unique answer in event log')
-    with (folder / 'events.jsonl').open('rb') as events:
-        counts = diagnostics.collect(json.loads(line) for line in events)
     path = folder / 'telemetry.json'
     stored = scope == 'mcp_service' and path.is_file()
     if scope == 'host_core':
@@ -34,7 +34,7 @@ def _log(folder, session, scope, recorded):
                     'Historical call does not match the runner')
             if call['match'] in ('request', 'observation'):
                 require(item.get('result') is not None, 'Missing host receipt')
-                require(end <= ready * 1000, 'Host call after delivery')
+                require(end <= ready_us, 'Host call after delivery')
         connection = diagnostics._receipt(tools[0][2].get('result')).get('result') or {}
         borrowed = (connection.get('reused') is True
                     and (connection.get('lifecycle') or {}).get('ownership') == 'borrowed')
@@ -43,23 +43,115 @@ def _log(folder, session, scope, recorded):
         sample = read_json(path) if stored else capture.capture(folder, session)
         require(sample['answer_ready_ms'] == ready and sample['diagnostics'] == counts,
                 'Telemetry disagrees with event log')
+        precise = sample.get('answer_ready_us', ready_us)
+        require(type(precise) is int and precise == ready_us, 'Delivery clock disagrees with event log')
         trace = sample['tool_timing']
         if stored:
             # Stored telemetry must belong to this session, not another task of equal length.
             require(sample.get('session_id') == session, 'Wrong telemetry session')
-    record = dict(timing_ms={'answer_ready': ready}, diagnostics=counts, tool_timing=trace)
+    record = dict(timing_ms={'answer_ready': ready}, answer_ready_us=ready_us, diagnostics=counts, tool_timing=trace)
     facts = dual.measurements(record, scope)
-    if trace and stored:
-        # Captured service durations end at the observed completion of each serial request.
-        executed = ((n, start, end, item) for n, (start, end, item) in
-                    enumerate(capture.outer_calls(folder, session), 1)
-                    if not diagnostics.approval_rejected(item))
-        windows = list(executed)
-        require(len(windows) == len(trace['calls']), 'Telemetry call count mismatch')
-        for call, (n, start, end, item) in zip(trace['calls'], windows):
-            require(call['id'] in (item['id'], f'call-{n}') and start <= call['start_us']
-                    and call['end_us'] == end, 'Telemetry outside matching MCP call')
+    if scope == 'mcp_service':
+        # Rebuild from events even for old recordings. Never trust a stored summary.
+        if stored and trace:
+            facts['mcp_breakdown'] = capture.mcp_breakdown(folder, session, trace, ready_us)
+        elif not stored:
+            facts['mcp_breakdown'] = sample['mcp_breakdown']
+        else:
+            facts['mcp_breakdown'] = capture.outer_breakdown(folder, session, ready_us)
     return record['timing_ms'], facts
+
+
+def _check_app_queries(folder, record, labels, previous_app, cache):
+    """Rebuild this round's app identities in the same order as Environment.begin."""
+    trace = record['executor']
+    missing = [name for name in dict.fromkeys(labels) if name not in cache]
+    queries = [c for c in trace['calls'] if c['tool'] == 'apps']
+    require(len(queries) == len(missing), 'Unexpected number of application queries')
+    # managed.check already verified successful calls on the owned session.
+    for label, call in zip(missing, queries):
+        raw = home_evidence._artifact(folder, record, call['artifacts']['receipt'], 'receipt.json')
+        cache[label] = home_evidence.app_bundle(json.loads(raw)['result'], label)
+    targets = {name: cache[name] for name in labels}
+    expected = set(targets.values()) | ({previous_app} if previous_app else set())
+    # Older executors recorded only the set of expected bundles.
+    bundles = trace['expected_apps']
+    require(trace.get('target_apps', targets) == targets and isinstance(bundles, list)
+            and len(bundles) == len(expected) and set(bundles) == expected,
+            'Application queries disagree with environment')
+
+
+def _check_isolation(directory, records, identity, used, device):
+    """Replay the live handoffs in frozen task order, independently of the review CSV."""
+    batch = read_json(directory / 'batch.json')
+    policy = batch['isolation']
+    tasks = batch['tasks']
+    require(batch['dry_run'] is False and len(tasks) == len(records) and set(tasks) == records.keys()
+            and all(policy[k] == v for k, v in identity['isolation'].items()), 'Wrong isolation batch')
+    catalog = load_specs()['tasks']
+    executor = policy['protocol'] == managed.PROTOCOL
+    if executor:
+        require(policy['cli_sha256'] == identity['cli_sha256'], 'Different isolation CLI')
+    if device is None:
+        device = policy.get('device')
+    app_cache = {}
+    previous_app = ended = None
+
+    def check(key, record, first):
+        nonlocal previous_app, device, ended
+        folder = directory / key
+        expected = (batch if first else policy)['prompt_sha256'][key]
+        report = agent_report(folder / 'final.txt')
+        start = datetime.fromisoformat(record['started_at'])
+        finish = datetime.fromisoformat(record['ended_at'])
+        require(start.tzinfo and finish.tzinfo and (ended is None or ended <= start) and start <= finish,
+                'Overlapping or reordered isolation sessions')
+        ended = finish
+        sid = record['session_id']
+        require(isinstance(sid, str) and sid and sid.strip() == sid
+                and record['status'] == 'session_completed' and record['continue_batch'] is True
+                and record['agent_report']['handoff'] == report.get('handoff') == 'safe'
+                and (first or report.get('environment') == 'ready')
+                and sha(folder / 'prompt.txt') == record['prompt_sha256'] == expected,
+                'Unverified isolation session')
+        if first:
+            home_evidence.check_scored_transport(folder, record)
+        else:
+            ready, _, _ = capture.event_metrics(folder, sid, require_handoff=True)
+            require(ready is not None, 'Missing or conflicting environment final event')
+            require(('executor' in record) == executor
+                    and (not executor or record['executor']['cli_sha256'] == policy['cli_sha256']),
+                    'Wrong isolation executor')
+        device, previous_app = isolation.ready(folder, record, first=first, device=device,
+                                               used=used, previous_app=previous_app)
+        return report
+
+    # A single environment phase may restore one task and prepare the next.
+    for i, key in enumerate([*tasks, None]):
+        path = f'environment/{i:02d}'
+        environment = read_json(directory / path / 'session.json')
+        prior_app = previous_app
+        report = check(path, environment, False)
+        if executor:
+            labels = [catalog[k[:3]]['app'] for k in tasks[max(0, i-1):i+1]]
+            _check_app_queries(directory / path, environment, labels, prior_app, app_cache)
+        require(policy.get('device', device) == device, 'Different isolation device')
+        if i:
+            require(records[tasks[i-1]]['isolation']['after'] == environment['session_id'],
+                    'Wrong isolation reset')
+        if key is not None:
+            task = records[key]
+            boundary = task['isolation']
+            require(task['case'] == key and boundary['before'] == environment['session_id']
+                    and boundary.get('device', device) == device, 'Wrong isolation setup')
+            # The first isolated batches did not select preparation frames.
+            if ('device' in boundary or 'setup_frames' in report
+                    or 'setup_frames' in environment['agent_report']):
+                require(report.get('setup_frames') == environment['agent_report'].get('setup_frames'),
+                        'Setup evidence disagrees with final message')
+                isolation.setup_evidence(directory / path, environment, key[:3], catalog[key[:3]]['app'])
+            check(key, task, True)
+    return device
 
 
 def load(root, reference):
@@ -72,6 +164,7 @@ def load(root, reference):
         for c in _csv(root / 'reports/tool-timing/calls.csv'):
             calls[c['round'], c['task']].append(c)
     seen, sessions, prompts, rows = set(), set(), {}, []
+    isolated = defaultdict(dict)
     identity = None
     for result in _csv(root / 'reports/results.csv'):
         r, t = result['round'], result['task']
@@ -101,10 +194,19 @@ def load(root, reference):
             if name in current:
                 require(isinstance(current[name], str) and re.fullmatch(r'[a-fA-F0-9]{64}', current[name]),
                         'Missing or mixed benchmark subjects: invalid digest')
+        require(all(isinstance(v, str) and v.strip() and v != 'unknown' for v in current.values()),
+                'Missing or mixed benchmark subjects')
+        if 'isolation' in session:
+            boundary = session['isolation']
+            require(isinstance(boundary, dict) and boundary.get('status') == 'complete'
+                    and boundary.get('protocol') in (isolation.PROTOCOL, managed.PROTOCOL)
+                    and isinstance(boundary.get('policy_sha256'), str)
+                    and re.fullmatch(r'[0-9a-f]{64}', boundary['policy_sha256']), 'Invalid isolation policy')
+            current['isolation'] = {k: boundary[k] for k in ('protocol', 'policy_sha256')}
+            isolated[folder.parent][folder.name] = session
         if identity is None:
             identity = current
-        require(current == identity and all(isinstance(v, str) and v.strip() and v != 'unknown'
-                                            for v in current.values()), 'Missing or mixed benchmark subjects')
+        require(current == identity, 'Missing or mixed benchmark subjects or isolation policies')
         times, facts = _log(folder, sid, reference['scope'], calls.pop((r, t), []))
         require(times['answer_ready'] == round(float(result['answer_s']) * 1000), 'Delivery mismatch')
         row = dict(task_id=t, attempt_id=f'{t}-R{int(r):02d}', repetition=int(r),
@@ -116,16 +218,33 @@ def load(root, reference):
     require(recorded == {f'R{i+1}' for i in range(n)}, 'Unreviewed or missing round directories')
     require(n and seen == {(str(i+1), t) for i in range(n) for t in tasks} and not calls,
             'Incomplete or extra Pilot rounds')
+    # Legacy rounds may have no manifest. A frozen isolation policy cannot be
+    # downgraded to a continuous run by dropping every task's boundary.
+    for name in recorded:
+        directory = root / name
+        manifest = directory / 'batch.json'
+        if directory not in isolated and manifest.is_file():
+            require('isolation' not in read_json(manifest), 'Missing task isolation records')
+    used, device = set(), None
+    for directory, records in isolated.items():
+        try:
+            device = _check_isolation(directory, records, identity, used, device)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ValueError(f'Invalid isolation evidence for {directory.name}: {error}') from error
     return rows, identity
 
 
 def render(s):
     meta = s['identity']
     info = s['summary']
+    isolation = meta.get('isolation')
+    mode = (f"主屏隔离 · {isolation['protocol']} · 策略 SHA-256 `{isolation['policy_sha256']}`"
+            if isolation else '连续执行（未记录主屏隔离）')
     lines = ['# Pilot 6 · 真机日志回放', '',
              f"iphone-use {meta['cli']} · {meta['model']} · {meta['effort']} · {meta['mode']}",
              f"CLI SHA-256 `{meta['cli_sha256']}` · 插件 {meta['plugin']} "
              f"SHA-256 `{meta.get('plugin_sha256', '旧记录未采集')}`",
+             '', mode,
              '', f"评分 v{s['scoring_version']} · {s['reference']['scope']} · {s['reference']['id']}",
              '', '采用既有业务复核结果。每题分别按冻结参照计算体验分和工具分，六题等权。仅用于重复性分析。',
              '', '| 轮次 | 独立成功 | 体验分 | 工具分 | 交付合计（秒） | 工具合计（秒） |',
@@ -138,6 +257,12 @@ def render(s):
     lines += [f"| 平均 | — | {f(info['score'])} | {f(info['tool_score'])} | — | — |",
               f"| 样本标准差 | — | {f(s['sd']['score'])} | {f(s['sd']['tool_score'])} | — | — |",
               '', '## 辅助诊断', ''] + ['- ' + x for x in dual.diagnostic_lines(info)]
+    if s['reference']['scope'] == 'mcp_service':
+        lines += ['', '| 轮次 | 已执行调用的服务外耗时（秒） | 被拒请求耗时（秒） |',
+                  '|---|---:|---:|']
+        for i, v in enumerate(s['rounds'], 1):
+            lines.append(f"| {i} | {f(v['outside_service_s'])} | {f(v['rejected_outer_s'])} |")
+        lines += ['', '服务外耗时包括审批、排队和传输等开销，无法单独确定审批耗时。被拒请求另计。']
     lines += ['', 'AX 文本相同只说明可比的结构化内容相同。不能推断截图相同或核验多余。',
               '', '## 逐题结果', '', '| 题号 | 体验分 | 工具分 | 交付参照（秒） | 工具参照（秒） |',
               '|---|---:|---:|---:|---:|']
@@ -165,6 +290,10 @@ def replay(root, ref_file, output):
                             successes=sum(r['success'] for r in batch),
                             answer_s=sum(r['timing_ms']['answer_ready'] for r in batch)/1000,
                             tool_s=sum(tool)/1e6 if None not in tool else None))
+        if ref['scope'] == 'mcp_service':
+            for key in ('outside_service', 'rejected_outer'):
+                values = [(r['mcp_breakdown'] or {}).get(key + '_us') for r in batch]
+                batches[-1][key + '_s'] = sum(values)/1e6 if None not in values else None
     info = dual.summarize(rows, policy, True)
     sd = {k: stdev(r[k] for r in batches) if len(batches) > 1 and info[k] is not None else None
           for k in ('score', 'tool_score')}

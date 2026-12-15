@@ -8,7 +8,7 @@ import unittest
 
 from benchmark import diagnostics, dual
 from benchmark.evidence import save
-from benchmark.plan import CONFIG_KEYS, SUITES, make_plan, validate_plan
+from benchmark.plan import CONFIG_KEYS, SUITES, load_specs, make_plan, validate_plan
 from benchmark.replay import replay
 from benchmark.report import render
 from benchmark.results import load_run, read_json, runtime_matches, sha
@@ -211,6 +211,8 @@ class ReplayTests(unittest.TestCase):
     def test_single_arm_and_review_binding(self):
         s = replay(self.root, self.ref, self.root.parent/'out')
         self.assertEqual(s['rounds'][0]['successes'], 5)
+        self.assertEqual(s['rounds'][0]['outside_service_s'], 3)
+        self.assertEqual(s['rounds'][0]['rejected_outer_s'], 0)
         self.assertEqual(s['summary']['tool_score'], 400/6)
         self.assertEqual(s['summary']['score'], 400/6)
         self.assertFalse(s['eligible'])
@@ -218,6 +220,337 @@ class ReplayTests(unittest.TestCase):
         (self.root/'R1/T03-fixture/final.txt').write_text('different')
         with self.assertRaises(ValueError):
             replay(self.root, self.ref, self.root.parent/'bad')
+
+    def phase(self, path, sid, order, *, task=False, managed=False, setup=None):
+        """Build an owned connection with real archive digests and a serial event clock."""
+        path.mkdir(parents=True, exist_ok=True)
+        home, app = 'com.apple.springboard', 'example.app'
+        session = 'control-' + sid
+        device = dict(deviceID='phone', sessionGeneration='gen-' + sid)
+        connect = dict(device='phone', hostPid=1, mode='standard', reused=False,
+                       lifecycle=dict(ownership='created', disconnectOnFinish=True),
+                       result=dict(device, controlAvailable=True))
+        close = dict(id='close', result=dict(hostPid=1, reason='disconnect', requestID='close',
+                     session=session, backend=device, cleanup=dict(shutdownAcknowledged=True,
+                     connectionsClosed=True, releaseUncertain=False)))
+        events = [dict(type='thread.started', thread_id=sid)]
+        stamps = [0]
+        calls, files, times = [], [], []
+
+        def call(tool, reply, ref=None, bundle=home):
+            raw = dict(reply, ok=True, session=session)
+            dest = path/'evidence'/str(len(calls))
+            dest.mkdir(parents=True, exist_ok=True)
+            save(dest/'receipt.json', raw)
+            if ref:
+                metadata = dict(device, axStatus='available', sourceTruncated=False,
+                                axApplicationBundleId=bundle, sourceBundleId=bundle)
+                save(dest/'snapshot.json', dict(observation=ref, metadata=metadata, nodes=[{}]))
+                (dest/'screenshot.png').write_bytes(b'\x89PNG\r\n\x1a\nfixture')
+            artifacts = {f.stem: str(f) for f in dest.iterdir()}
+            files.extend(dict(path=str(f.relative_to(path/'evidence')), sha256=sha(f)) for f in dest.iterdir())
+            calls.append(dict(tool=tool, artifacts=artifacts, exit_code=0))
+            if managed:
+                return
+            item = dict(id=str(len(calls)), server='iphone-use', tool=tool, status='completed',
+                        type='mcp_tool_call', result=dict(raw, artifacts=artifacts),
+                        arguments=dict(device='phone') if tool == 'connect' else dict(session=session))
+            events.extend(dict(type='item.'+state, item=item) for state in ('started', 'completed'))
+            start = len(calls)*0.5
+            stamps.extend([start, start + (0.4 if tool == 'disconnect' else 0.3)])
+            end = round(stamps[-1] * 1e6)
+            times.append(dict(id=item['id'], start_us=end-(100000 if tool == 'disconnect' else 200000), end_us=end))
+
+        call('connect', connect)
+        call('observe', dict(result=dict(observation='o1')), 'o1', home if task else app)
+        if not task:
+            action = dict(ok=True, session=session, outcome='completed', result=dict(button='home',
+                          buttonReleaseQueued=True, transportStatus='sent', sourceObservationID='o1',
+                          afterObservationID='o2'))
+            call('home', dict(action=action, observation=dict(ok=True, result=dict(observation='o2'))), 'o2')
+            call('observe', dict(result=dict(observation='o3')), 'o3')
+        call('disconnect', close)
+        if setup and not managed:
+            receipt = path/'evidence/apps/receipt.json'
+            receipt.parent.mkdir(exist_ok=True)
+            save(receipt, dict(ok=True, session=session, result=dict(offset=0, nextOffset=None,
+                 apps=[dict(name=load_specs()['tasks'][setup]['app'], bundleId=app)])))
+            files.append(dict(path='apps/receipt.json', sha256=sha(receipt)))
+        final = ('done' if task else '环境状态：ready') + '\n交接状态：safe'
+        if setup:
+            final = f'初态证据：{setup} o1\n' + final
+        events.append(dict(type='item.completed', item=dict(type='agent_message', text=final)))
+        stamps.append(4)
+        (path/'events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
+        (path/'event-times.jsonl').write_text(''.join(json.dumps(dict(line=i, elapsed_s=t))+'\n'
+                                                     for i, t in enumerate(stamps, 1)))
+        (path/'final.txt').write_text(final)
+        (path/'prompt.txt').write_text(sid)
+        record = dict(session_id=sid, status='session_completed', continue_batch=True, workspace=str(path),
+                      iphone_use_config_before=dict(saved_mode='standard'), iphone_use_config_changed=False,
+                      started_at=f'2026-01-01T00:{order:02d}:00+00:00', ended_at=f'2026-01-01T00:{order:02d}:05+00:00',
+                      prompt_sha256=sha(path/'prompt.txt'), evidence=files)
+        if task:
+            save(path/'telemetry.json', dict(session_id=sid, diagnostics=diagnostics.collect(events),
+                 answer_ready_ms=4000, tool_timing=dict(scope='mcp_service', calls=times)))
+            return dict(read_json(path/'session.json'), **record, case=path.name)
+        record['agent_report'] = dict(handoff='safe', environment='ready')
+        if setup:
+            record['agent_report']['setup_frames'] = setup + ' o1'
+        if managed:
+            record['executor'] = dict(protocol='home-v2', device='phone', expected_apps=[app], released=True,
+                                      session=session, calls=calls, cli_sha256='a'*64)
+        return record
+
+    def isolate(self, protocol='home-v1', *, legacy=False):
+        root = self.root/'R1'
+        keys = [task+'-fixture' for task in SUITES['pilot-6']]
+        policy = dict(protocol=protocol, policy_sha256='c'*64)
+        operators, prompts = {}, {}
+        catalog, queried = load_specs()['tasks'], set()
+        for i, key in enumerate([*keys, None]):
+            name = f'environment/{i:02d}'
+            env = self.phase(root/name, f'env{i}', 2*i, managed=protocol == 'home-v2',
+                             setup=key[:3] if key and not legacy else None)
+            if protocol == 'home-v2':
+                trace = env['executor']
+                labels = [catalog[k[:3]]['app'] for k in keys[max(0, i-1):i+1]]
+                if not legacy:
+                    trace['target_apps'] = dict.fromkeys(labels, 'example.app')
+                if key and labels[-1] not in queried:
+                    queried.add(labels[-1])
+                    receipt = root/name/'evidence/apps/receipt.json'
+                    receipt.parent.mkdir(exist_ok=True)
+                    save(receipt, dict(ok=True, session=trace['session'], result=dict(offset=0, nextOffset=None,
+                         apps=[dict(name=labels[-1], bundleId='example.app')])))
+                    trace['calls'].insert(2, dict(tool='apps', artifacts=dict(receipt=str(receipt)), exit_code=0))
+                    env['evidence'].append(dict(path='apps/receipt.json', sha256=sha(receipt)))
+            operators[name] = env['prompt_sha256']
+            save(root/name/'session.json', env)
+            if key:
+                row = self.phase(root/key, key[:3], 2*i+1, task=True)
+                prompts[key] = row['prompt_sha256']
+                boundary = dict(policy, status='complete', before=f'env{i}', after=f'env{i+1}')
+                if not legacy:
+                    boundary['device'] = 'phone'
+                save(root/key/'session.json', dict(row, isolation=boundary))
+        save(root/'batch.json', dict(tasks=keys, dry_run=False, prompt_sha256=prompts,
+             isolation=dict(policy, device='phone', cli_sha256='a'*64, prompt_sha256=operators)))
+
+    def test_isolation_keeps_environment_work_out_of_scores(self):
+        legacy = self.root.parent/'legacy'
+        before = replay(self.root, self.ref, legacy)
+        self.assertNotIn('isolation', before['identity'])
+        self.assertIn('连续执行', (legacy/'report.md').read_text())
+        for protocol in ('home-v1', 'home-v2'):
+            with self.subTest(protocol=protocol):
+                self.isolate(protocol)
+                isolated = self.root.parent/protocol
+                after = replay(self.root, self.ref, isolated)
+                self.assertEqual(after['identity']['isolation'], dict(protocol=protocol, policy_sha256='c'*64))
+                self.assertIn(f'主屏隔离 · {protocol}', (isolated/'report.md').read_text())
+                self.assertEqual(before['rounds'], after['rounds'])
+                for field in ('score', 'tool_score', 'missing_tool'):
+                    self.assertEqual(before['summary'][field], after['summary'][field])
+
+    def test_complete_marker_cannot_replace_an_isolated_batch(self):
+        root = self.root/'R1'
+        for key in root.glob('T*/session.json'):
+            save(key, dict(read_json(key), isolation=dict(protocol='home-v2', policy_sha256='c'*64,
+                 before=key.parent.name+'-in', after=key.parent.name+'-out', status='complete')))
+        with self.assertRaisesRegex(ValueError, 'isolation'):
+            replay(self.root, self.ref, self.root.parent/'missing')
+
+    def test_isolated_manifest_cannot_be_replayed_without_task_boundaries(self):
+        self.isolate('home-v2')
+        for path in (self.root/'R1').glob('T*/session.json'):
+            record = read_json(path)
+            del record['isolation']
+            save(path, record)
+        with self.assertRaisesRegex(ValueError, 'Missing task isolation'):
+            replay(self.root, self.ref, self.root.parent/'missing')
+
+    def test_legacy_continuous_round_with_manifest(self):
+        save(self.root/'R1/batch.json', dict(tasks=list(SUITES['pilot-6']), dry_run=False))
+        result = replay(self.root, self.ref, self.root.parent/'legacy')
+        self.assertNotIn('isolation', result['identity'])
+        self.assertTrue(result['complete'])
+
+    def test_isolation_requires_live_evidence_in_original_order(self):
+        self.isolate('home-v2')
+        root = self.root/'R1'
+        env = root/'environment/01/session.json'
+        original = read_json(env)
+        for change in (dict(started_at='2026-01-01T00:00:00+00:00'), dict(session_id='wrong'),
+                       dict(executor=dict(original['executor'], released=False))):
+            save(env, dict(original, **change))
+            with self.subTest(change=list(change)), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/'invalid')
+        save(env, original)
+        for relative in ('environment/01/session.json', 'environment/06/evidence/3/screenshot.png',
+                         'T03-fixture/evidence/1/snapshot.json', 'environment/02/prompt.txt'):
+            path = root/relative
+            data = path.read_bytes()
+            path.unlink()
+            with self.subTest(relative=relative), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/'invalid')
+            path.write_bytes(data)
+
+    def test_operator_cannot_offer_contacts_as_settings_evidence(self):
+        self.isolate()
+        i = SUITES['pilot-6'].index('T18')
+        directory = self.root/'R1/environment'/f'{i:02d}'
+        session = directory/'session.json'
+        record = read_json(session)
+        receipt = directory/'evidence/apps/receipt.json'
+        original = read_json(receipt)
+        for name, change in [('wrong app', dict(apps=[dict(name='Settings', bundleId='settings')])),
+                             ('missing app', dict(apps=[])), ('partial', dict(offset=10))]:
+            save(receipt, dict(original, result=dict(original['result'], **change)))
+            record['evidence'][-1]['sha256'] = sha(receipt)
+            save(session, record)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/'bad')
+
+    def test_environment_requires_its_own_unique_final_event(self):
+        folder = self.root/'R1/environment/00'
+        for protocol in ('home-v1', 'home-v2'):
+            self.isolate(protocol)
+            events, times = folder/'events.jsonl', folder/'event-times.jsonl'
+            original = events.read_text().splitlines()
+            clock = times.read_text().splitlines()
+            blocked = json.loads(original[-1])
+            blocked['item']['text'] = '环境状态：setup_blocked\n交接状态：uncertain'
+            extra = json.dumps(dict(line=len(clock)+1, elapsed_s=4))
+            for case, messages, stamps in [
+                ('empty', [], []),
+                ('conflict', original[:-1]+[json.dumps(blocked)], clock),
+                ('superseded', original+[json.dumps(blocked)], clock+[extra]),
+                ('duplicate', original+[original[-1]], clock+[extra]),
+                ('failed', original+[json.dumps(dict(type='turn.failed'))], clock+[extra]),
+                ('error', original+[json.dumps(dict(type='error'))], clock+[extra]),
+            ]:
+                with self.subTest(protocol=protocol, case=case):
+                    events.write_text(''.join(line+'\n' for line in messages))
+                    times.write_text(''.join(line+'\n' for line in stamps))
+                    with self.assertRaisesRegex(ValueError, 'isolation'):
+                        replay(self.root, self.ref, self.root.parent/f'{protocol}-{case}')
+
+    def test_managed_app_receipts_bind_setup_even_before_mapping_was_recorded(self):
+        folder = self.root/'R1/environment/00'
+        session, receipt = folder/'session.json', folder/'evidence/apps/receipt.json'
+        for legacy in (False, True):
+            self.isolate('home-v2', legacy=legacy)
+            record, raw = read_json(session), read_json(receipt)
+            raw['result']['apps'][0]['bundleId'] = 'other.app'
+            save(receipt, raw)
+            record['evidence'][-1]['sha256'] = sha(receipt)
+            save(session, record)
+            with self.subTest(legacy=legacy), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/f'invalid-{legacy}')
+
+    def test_managed_expected_apps_requires_unique_bundle_list(self):
+        session = self.root/'R1/environment/00/session.json'
+        for legacy in (False, True):
+            self.isolate('home-v2', legacy=legacy)
+            record = read_json(session)
+            for apps in ({'example.app': 'other.app'}, ['example.app', 'example.app']):
+                record['executor']['expected_apps'] = apps
+                save(session, record)
+                with self.subTest(legacy=legacy, apps=apps), self.assertRaisesRegex(ValueError, 'isolation'):
+                    replay(self.root, self.ref, self.root.parent/f'invalid-{legacy}-{len(apps)}')
+
+    def test_managed_mapping_requires_a_query_before_reuse(self):
+        self.isolate('home-v2')
+        root = self.root/'R1/environment'
+        first = root/'00/session.json'
+        original = read_json(first)
+        missing = deepcopy(original)
+        del missing['executor']['calls'][2]
+        save(first, missing)
+        with self.assertRaisesRegex(ValueError, 'isolation'):
+            replay(self.root, self.ref, self.root.parent/'missing')
+        save(first, original)
+        # T03 and T05 share Notes. A cache hit needs no second apps call.
+        again = root/'01/session.json'
+        record = read_json(again)
+        self.assertNotIn('apps', [call['tool'] for call in record['executor']['calls']])
+        self.assertTrue(replay(self.root, self.ref, self.root.parent/'valid')['complete'])
+        record['executor']['target_apps']['notes'] = 'other.app'
+        record['executor']['expected_apps'] = ['other.app']
+        snapshot = again.parent/'evidence/1/snapshot.json'
+        data = read_json(snapshot)
+        data['metadata'].update(axApplicationBundleId='other.app', sourceBundleId='other.app')
+        save(snapshot, data)
+        next(a for a in record['evidence'] if a['path'] == '1/snapshot.json')['sha256'] = sha(snapshot)
+        save(again, record)
+        with self.assertRaisesRegex(ValueError, 'isolation'):
+            replay(self.root, self.ref, self.root.parent/'invalid')
+
+    def test_isolation_before_setup_frame_markers(self):
+        self.isolate('home-v2', legacy=True)
+        self.assertTrue(replay(self.root, self.ref, self.root.parent/'old-isolated')['complete'])
+
+    def test_isolation_checks_original_setup_selection(self):
+        self.isolate('home-v2')
+        folder = self.root/'R1/environment/00'
+        report = folder/'final.txt'
+        report.write_text(report.read_text().replace('o1', 'o3'))
+        events = folder/'events.jsonl'
+        rows = events.read_text().splitlines()
+        rows[-1] = rows[-1].replace('o1', 'o3')
+        events.write_text('\n'.join(rows)+'\n')
+        with self.assertRaisesRegex(ValueError, 'Setup evidence disagrees'):
+            replay(self.root, self.ref, self.root.parent/'bad')
+        path = folder/'session.json'
+        record = read_json(path)
+        record['agent_report']['setup_frames'] = 'T03 o3'
+        save(path, record)
+        with self.assertRaisesRegex(ValueError, 'unbound_setup_frames'):
+            replay(self.root, self.ref, self.root.parent/'bad')
+
+    def test_isolation_binds_frozen_manifest_and_device(self):
+        self.isolate('home-v2')
+        path = self.root/'R1/batch.json'
+        batch = read_json(path)
+        for change in (dict(device='other'), dict(cli_sha256='b'*64), dict(policy_sha256='f'*64)):
+            save(path, dict(batch, isolation=dict(batch['isolation'], **change)))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/'invalid')
+
+    def test_isolation_rechecks_mcp_connection_and_release(self):
+        self.isolate()
+        path = self.root/'R1/T03-fixture/events.jsonl'
+        data = path.read_text()
+        for before, after in (('"tool": "connect"', '"tool": "observe"'), ('"reused": false', '"reused": true'),
+                              ('"releaseUncertain": false', '"releaseUncertain": true')):
+            self.assertIn(before, data)
+            updated = data.replace(before, after)
+            path.write_text(updated)
+            # Match the clock and counters too, so the isolation checks must reject it.
+            telemetry = path.with_name('telemetry.json')
+            counts = diagnostics.collect(map(json.loads, updated.splitlines()))
+            save(telemetry, dict(read_json(telemetry), diagnostics=counts))
+            with self.subTest(before=before), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/'invalid')
+
+    def test_isolation_rejects_incomplete_or_mixed_sessions(self):
+        self.isolate()
+        path = self.root/'R1/T03-fixture/session.json'
+        record = read_json(path)
+        original = record.pop('isolation')
+        save(path, record)
+        with self.assertRaisesRegex(ValueError, 'isolation'):
+            replay(self.root, self.ref, self.root.parent/'mixed')
+        for changes in (None, dict(status='pending'), dict(protocol='other'), dict(protocol='home-v2'),
+                        dict(policy_sha256='C'*64), dict(policy_sha256='d'*64),
+                        dict(before=' '), dict(after=None), dict(before='env1'),
+                        dict(before='env2'), dict(after='env3'), dict(before='env6'),
+                        dict(before='T03'), dict(after='T19')):
+            with self.subTest(changes=changes):
+                save(path, dict(record, isolation=dict(original, **changes) if changes else None))
+                with self.assertRaisesRegex(ValueError, 'isolation'):
+                    replay(self.root, self.ref, self.root.parent/'invalid')
 
     def test_replay_uses_measured_code_even_with_same_plugin_label(self):
         for path in (self.root/'R1').glob('*/session.json'):
@@ -233,6 +566,20 @@ class ReplayTests(unittest.TestCase):
             save(path, session)
             with self.assertRaisesRegex(ValueError, 'mixed benchmark subjects'):
                 replay(self.root, self.ref, self.root.parent/'mixed')
+
+    def test_recompute_breakdown_from_events_without_filling_missing_service_time(self):
+        path = self.root / 'R1/T03-fixture/telemetry.json'
+        data = read_json(path)
+        data['mcp_breakdown'] = dict(outside_service_us=1, rejected_outer_us=999)
+        save(path, data)
+        s = replay(self.root, self.ref, self.root.parent/'measured-times')
+        self.assertEqual(s['rounds'][0]['outside_service_s'], 3)
+        self.assertEqual(s['rounds'][0]['rejected_outer_s'], 0)
+        save(path, dict(data, tool_timing=None))
+        incomplete = replay(self.root, self.ref, self.root.parent/'missing-times')
+        self.assertIsNone(incomplete['rounds'][0]['outside_service_s'])
+        self.assertIsNone(incomplete['rounds'][0]['tool_s'])
+        self.assertEqual(incomplete['rounds'][0]['rejected_outer_s'], 0)
 
     def test_stored_measurements_must_match_session_call_and_time_window(self):
         path = self.root / 'R1/T03-fixture/telemetry.json'
