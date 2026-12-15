@@ -19,15 +19,16 @@ import time
 
 if __package__:
     from . import home_evidence, isolation, managed, runtime_identity
-    from .capture import capture
+    from .capture import capture, check_environment_handoff, is_collaboration
     from .runtime_identity import RuntimeIdentity
     from .evidence import archive, live_lock, save
 else:
     import home_evidence, isolation, managed, runtime_identity
-    from capture import capture
+    from capture import capture, check_environment_handoff, is_collaboration
     from runtime_identity import RuntimeIdentity
     from evidence import archive, live_lock, save
 
+SINGLE_SESSION_OVERRIDES = ('agents.enabled=false', 'features.multi_agent=false', 'features.multi_agent_v2=false')
 TOOL_TYPES = {'command_execution', 'mcp_tool_call', 'web_search', 'file_change', 'image_view'}
 TASKS = {name[:3]: name for name in """
 T01-notes-english T02-notes-chinese T03-notes-multilingual T04-notes-multiline T05-notes-rewrite
@@ -65,29 +66,39 @@ def utc():
     return datetime.now(timezone.utc).isoformat()
 
 
-def agent_report(final):
+def agent_report(final, *, environment=False):
     """Self-report only. Neither a saved preference nor a warmup proves the actual source."""
     try:
         text = final.read_text(encoding='utf-8')
     except (OSError, UnicodeError):
         return {}
-    text = re.sub(r'(?m)^[ \t]*(?:[-*+] |\d+\. )?', '', text)
+    prefix = (r'(?m)^[^\S\r\n]*(?:(?:[-*+]|\d+\.)[^\S\r\n])?' if environment
+              else r'(?m)^[ \t]*(?:[-*+] |\d+\. )?')
+    text = re.sub(prefix, '', text)
     text = text.replace('**', '').replace('`', '')
     fields = {'实际控制模式': 'mode', 'CLI 版本': 'cli_version', 'CLI SHA256': 'cli_sha256',
               '插件版本': 'plugin_version', '预热请求': 'prewarm', '实际取帧来源': 'frame_source', '环境状态': 'environment', '初态证据': 'setup_frames',
               '预览回退': 'preview_fallback', '交接状态': 'handoff'}
+    if environment:
+        fields.update({'setup_frames': 'setup_frames', '初態證據': 'setup_frames',
+                       'environment': 'environment', '環境狀態': 'environment',
+                       'handoff': 'handoff', '交接狀態': 'handoff'})
     report = {}
+    previous = last = None
     for line in text.strip().splitlines():
+        if not line.strip():
+            continue
         label, _, value = line.replace('：', ':', 1).partition(':')
-        key = fields.get(label.strip())
-        if key and (value.strip() or key in ('handoff', 'environment', 'setup_frames')):
-            report[key] = report.get(key, '') + (' | ' if key in report else '') + value.strip()
-    if 'environment' in report:
-        tail = [line.strip() for line in text.splitlines() if line.strip()]
-        if len(tail) < 2 or not re.fullmatch(r'环境状态\s*[:：]\s*ready', tail[-2]):
-            if report['environment'] == 'ready':
-                report['environment'] = 'invalid'
-    if not re.search(r'(?m)^交接状态[ \t]*[:：][ \t]*safe\Z', text.strip()):
+        key, value = fields.get(label.strip()), value.strip()
+        # Use the same normalized fields for duplicates and final-line checks.
+        previous, last = last, (key, value)
+        if key and (value or key in ('handoff', 'environment', 'setup_frames')):
+            report[key] = report.get(key, '') + (' | ' if key in report else '') + value
+    if report.get('environment') == 'ready' and previous != ('environment', 'ready'):
+        report['environment'] = 'invalid'
+    safe = (last == ('handoff', 'safe') if environment else
+            re.search(r'(?m)^交接状态[ \t]*[:：][ \t]*safe\Z', text.strip()))
+    if not safe:
         report['handoff'] = 'uncertain'
     return report
 
@@ -134,6 +145,7 @@ class Metrics:
         self.tool_started = {}
         self.tool_elapsed = {}
         self.completed_items = set()
+        self.collaboration = False
 
     def add(self, event, elapsed):
         if self.first_event_s is None:
@@ -149,6 +161,8 @@ class Metrics:
                 raise ValueError('Invalid event item')
             if not isinstance(item.get('id'), str) or not item['id']:
                 raise ValueError('Missing event item ID')
+            # A later update can replace the type stored under the same ID.
+            self.collaboration |= is_collaboration(event)
             # Raw output (including images) is already in the private event log.
             item = {k: v for k, v in item.items() if k in ('id', 'type', 'status', 'exit_code', 'error')}
             item = {**self.items.get(item['id'], {}), **item}
@@ -196,8 +210,12 @@ class Metrics:
 
 
 def command(args, workspace, final):
+    # Only the parent stream is timed. Keep overrides local to this invocation;
+    # Model metadata can enable delegation despite the feature flags. Disable
+    # agents explicitly as well as the v2 override and legacy feature.
     argv = [args.codex, 'exec', '--json', '--skip-git-repo-check', '-C', str(workspace),
             '-m', args.model, '-c', f'model_reasoning_effort={json.dumps(args.effort)}',
+            *(arg for option in SINGLE_SESSION_OVERRIDES for arg in ('-c', option)),
             '--output-last-message', str(final)]
     if args.profile:
         argv += ['--profile', args.profile]
@@ -216,7 +234,8 @@ def discover(expected=None, *, wired=False):
     return managed.select_device(discovery, expected, wired=wired)
 
 
-def run_case(args, directory, prompt, lock_fd, *, boundary=None, manager=None, target=None, initial=None):
+def run_case(args, directory, prompt, lock_fd, *, boundary=None, manager=None, target=None, initial=None,
+             environment=False):
     workspace = Path(tempfile.mkdtemp(prefix='iphone-task-')).resolve()
     if target:
         save(workspace / 'target.json', dict(device=target))
@@ -310,20 +329,27 @@ def run_case(args, directory, prompt, lock_fd, *, boundary=None, manager=None, t
                         heartbeat = time.monotonic()
                 code = child.wait()
                 reader.join()
+        stats = metrics.result()
+        # Some clients report only a wait for a child. Its phone calls are not
+        # attributable to this session, even if the parent reports a safe handoff.
+        if metrics.collaboration:
+            record['transport_error'] = 'Agent collaboration outside the measured session'
         clean = (code == 0 and metrics.turns_completed > 0 and metrics.turns_failed == 0
                  and metrics.turns_started in (0, metrics.turns_completed) and not metrics.errors
-                 and not metrics.result()['unfinished_tool_item_ids']
+                 and not stats['unfinished_tool_item_ids'] and 'transport_error' not in record
                  and bool(metrics.thread_id) and metrics.invalid_lines == 0)
-        report = agent_report(directory / 'final.txt')
-        record.update(metrics.result(), exit_code=code, agent_report=report, tool_mode_reported=report.get('mode'),
+        report = agent_report(directory / 'final.txt', environment=environment)
+        record.update(stats, exit_code=code, agent_report=report, tool_mode_reported=report.get('mode'),
                       status='session_completed' if clean else 'session_error')
         if manager:
             manager.trace['agent_s'] = time.monotonic() - started - manager.trace['setup_s']
-        if (manager and clean and not stopped and report.get('environment') == 'ready'
+        if (environment and clean and not stopped and report.get('environment') == 'ready'
                 and report.get('handoff') == 'safe'):
-            if configuration_changed(record['iphone_use_config_before'], phone_configuration()) is not False:
-                raise ValueError('configuration_changed')
-            manager.finish(directory, record, stopping=lambda: stopped)
+            check_environment_handoff(directory, metrics.thread_id, single_session=True)
+            if manager:
+                if configuration_changed(record['iphone_use_config_before'], phone_configuration()) is not False:
+                    raise ValueError('configuration_changed')
+                manager.finish(directory, record, stopping=lambda: stopped)
     except Exception as error:
         record.update(metrics.result(), status='session_error', recorder_error=str(error))
     finally:
@@ -356,7 +382,8 @@ def run_case(args, directory, prompt, lock_fd, *, boundary=None, manager=None, t
             record['iphone_use_config_before'], record['iphone_use_config_after'])
         record['continue_batch'] = (record['status'] == 'session_completed' and not stopped
                                     and record['iphone_use_config_changed'] is not True
-                                    and record['agent_report'].get('handoff') == 'safe')
+                                    and record['agent_report'].get('handoff') == 'safe'
+                                    and (not environment or record['agent_report'].get('environment') == 'ready'))
         if boundary is not None and record['status'] == 'session_completed':
             try:
                 home_evidence.check_scored_transport(directory, record)
@@ -496,7 +523,7 @@ def batch(args, cases, lock_fd):
         path = f'environment/{index:02d}'
         print(f'{path}: checking environment (unscored)', flush=True)
         folder = args.output / path
-        extra = dict(initial=initial)
+        extra = dict(initial=initial, environment=True)
         if device_id:
             names = [specs[case]['app'] for case in cases[max(0, index-1):index+1]]
             prior = (args.output / results[-1]['case'], results[-1]) if results else None
@@ -504,6 +531,8 @@ def batch(args, cases, lock_fd):
         else:
             extra['target'] = discover(device) if index else device
         record = run_case(args, folder, phases[path], lock_fd, **extra)
+        if record.get('transport_error'):
+            print(f'{path}: {record["transport_error"]}', flush=True)
         if record.get('recorder_error') or record.get('release_error'):
             print(f'{path}: check session.json for setup, verification or release error', flush=True)
         if device_id and 'executor' not in record:

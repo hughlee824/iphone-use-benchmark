@@ -38,9 +38,29 @@ def _artifact(directory, record, path, name):
     return data
 
 
+def app_key(name):
+    """Apple can wrap a display name with a direction mark. Keep internal characters intact."""
+    # A bundle-ID hit in the query can have a null display name.
+    return name.strip('\u200e\u200f\u061c').casefold() if isinstance(name, str) else ''
+
+
+def app_targets(targets):
+    """Past batches sometimes used the exact device label as a key."""
+    if not isinstance(targets, dict):
+        raise ValueError('ambiguous_app')
+    normalized = {app_key(label): bundle for label, bundle in targets.items()}
+    if '' in normalized or len(normalized) != len(targets):
+        raise ValueError('ambiguous_app')
+    return normalized
+
+
 def app_bundle(page, label):
-    matches = [a['bundleId'] for a in page['apps'] if a['name'].casefold() == label.casefold()]
-    if page['offset'] != 0 or page['nextOffset'] is not None or len(matches) != 1 or not matches[0]:
+    key = app_key(label)
+    total = page.get('total', len(page['apps']))  # Older receipts omitted total.
+    matches = [a['bundleId'] for a in page['apps'] if app_key(a['name']) == key]
+    if (not key or page['offset'] != 0 or page['nextOffset'] is not None
+            or type(total) is not int or total != len(page['apps'])
+            or len(matches) != 1 or not isinstance(matches[0], str) or not matches[0]):
         raise ValueError('ambiguous_app')
     return matches[0]
 

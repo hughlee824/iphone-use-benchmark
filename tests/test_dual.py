@@ -436,6 +436,75 @@ class ReplayTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'isolation'):
                         replay(self.root, self.ref, self.root.parent/f'{protocol}-{case}')
 
+    def test_replay_checks_delegation_in_the_original_single_session_stream(self):
+        for protocol in ('continuous', 'home-v1', 'home-v2'):
+            for role in (['T18-fixture'] if protocol == 'continuous' else ['T18-fixture', 'environment/00']):
+                with self.subTest(protocol=protocol, role=role):
+                    if protocol != 'continuous':
+                        self.isolate(protocol)
+                    folder = self.root/'R1'/role
+                    events, times = folder/'events.jsonl', folder/'event-times.jsonl'
+                    event = dict(type='item.completed', item=dict(type='collab_tool_call', id='child', tool='wait'))
+                    with events.open('a') as stream:
+                        stream.write(json.dumps(event)+'\n')
+                    with times.open('a') as stream:
+                        stream.write(json.dumps(dict(line=len(events.read_text().splitlines()), elapsed_s=4))+'\n')
+                    session = folder/'session.json'
+                    legacy = read_json(session)
+                    legacy.pop('command', None)
+                    save(session, legacy)
+                    out = self.root.parent/f'{protocol}-{folder.name}'
+                    self.assertTrue(replay(self.root, self.ref, out)['complete'])
+                    command = ['codex', 'exec', '-c', 'agents.enabled=false', '-c', 'features.multi_agent=false',
+                               '-c', 'features.multi_agent_v2=false']
+                    save(session, dict(legacy, command=command))
+                    with self.assertRaisesRegex(ValueError, 'collaboration'):
+                        replay(self.root, self.ref, out.with_suffix('.invalid'))
+
+    def test_new_environment_fields_require_original_event_and_setup_frames(self):
+        self.isolate('home-v2')
+        folder = self.root/'R1/environment/00'
+        record = read_json(folder/'session.json')
+        events = folder/'events.jsonl'
+        lines = events.read_text().splitlines()
+        message = json.loads(lines[-1])
+        frames = record['agent_report']['setup_frames']
+        for label, selection in [('setup_frames', frames), ('初態證據', frames), ('setup_frames', frames+' o9')]:
+            body = f'{label}: {selection}\nenvironment: ready\nhandoff: safe'
+            (folder/'final.txt').write_text(body)
+            message['item']['text'] = body
+            events.write_text('\n'.join(lines[:-1]+[json.dumps(message)])+'\n')
+            if selection == frames:
+                self.assertTrue(replay(self.root, self.ref, self.root.parent/label)['complete'])
+            else:
+                with self.assertRaisesRegex(ValueError, 'isolation'):
+                    replay(self.root, self.ref, self.root.parent/'invalid')
+
+    def test_replay_matches_marked_app_names_but_requires_unique_identity(self):
+        folder = self.root/'R1/environment/00'
+        session, receipt = folder/'session.json', folder/'evidence/apps/receipt.json'
+        for protocol in ('home-v1', 'home-v2'):
+            self.isolate(protocol)
+            record, raw = read_json(session), read_json(receipt)
+            apps = raw['result']['apps']
+            apps[0]['name'] = '\u200eNotes'
+            apps.append(dict(name=None, bundleId='helper'))
+            save(receipt, raw)
+            record['evidence'][-1]['sha256'] = sha(receipt)
+            if protocol == 'home-v2':
+                record['executor']['target_apps'] = {'\u200eNotes': 'example.app'}
+            save(session, record)
+            self.assertTrue(replay(self.root, self.ref, self.root.parent/protocol)['complete'])
+            if protocol == 'home-v2':
+                record['executor']['target_apps']['notes'] = 'example.app'
+            else:
+                apps.append(dict(name='Notes', bundleId='other.app'))
+                save(receipt, raw)
+                record['evidence'][-1]['sha256'] = sha(receipt)
+            save(session, record)
+            with self.subTest(protocol=protocol), self.assertRaisesRegex(ValueError, 'isolation'):
+                replay(self.root, self.ref, self.root.parent/('invalid-'+protocol))
+
     def test_managed_app_receipts_bind_setup_even_before_mapping_was_recorded(self):
         folder = self.root/'R1/environment/00'
         session, receipt = folder/'session.json', folder/'evidence/apps/receipt.json'

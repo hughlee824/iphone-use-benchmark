@@ -9,7 +9,7 @@ import tempfile
 import signal
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from benchmark import simple
 from benchmark.evidence import save
@@ -42,7 +42,9 @@ class IsolationTests(unittest.TestCase):
             raise ValueError('missing initial evidence')
         return [([case], b'image')]
 
-    def session(self, args, directory, prompt, lock, *, boundary=None, target=None, initial=None):
+    def session(self, args, directory, prompt, lock, *, boundary=None, target=None, initial=None,
+                environment=False):
+        self.assertEqual(environment, boundary is None)
         key = directory.name.split('-')[0]
         self.order.append(key)
         self.selections.append((key, target, initial))
@@ -63,7 +65,7 @@ class IsolationTests(unittest.TestCase):
             (directory/'final.txt').write_text(marker+'\n交接状态：safe')
         record.update(self.changes.get(key, {}))
         save(directory/'session.json', record)
-        record['agent_report'] = simple.agent_report(directory/'final.txt')
+        record['agent_report'] = simple.agent_report(directory/'final.txt', environment=environment)
         return record
 
     def invoke(self, *flags):
@@ -111,6 +113,174 @@ class IsolationTests(unittest.TestCase):
             self.assertEqual('上题复原' in prompt, key != 'environment/00')
             self.assertEqual('下题准备' in prompt, key != 'environment/02')
         self.assertNotIn('PRIVATE TEST SCOPE', json.dumps(b))
+
+    def test_last_reset_does_not_prepare_other_tasks_named_in_scope(self):
+        self.policy.write_text('允许 T19、T01、T18。T18 只查看蓝牙状态。')
+        for protocol, flags in [('v1', []), ('v2', ['--environment-device', 'phone'])]:
+            self.out = self.root/protocol
+            self.assertEqual(self.invoke('--dry-run', '--cases', 'T19', 'T01', *flags), 0)
+            phases = [(self.out/f'environment/{i:02d}/prompt.txt').read_text() for i in range(3)]
+            for prompt in phases[:2]:
+                self.assertIn('setup_blocked', prompt)
+                self.assertNotIn('本批没有下一题', prompt)
+            last = phases[-1]
+            for term in ('T18 只查看蓝牙状态', '上题复原 T01', '本批没有下一题',
+                         'reset_blocked', 'uncertain', 'environment: ready', 'handoff: safe'):
+                self.assertIn(term, last)
+            for term in ('setup_blocked', 'setup_frames:', '下题准备'):
+                self.assertNotIn(term, last)
+
+    def test_standard_unconfirmed_input_guidance_is_shared_by_environment_phases_only(self):
+        for protocol, flags in [('v1', []), ('v2', ['--environment-device', 'phone'])]:
+            self.out = self.root/protocol
+            self.assertEqual(self.invoke('--dry-run', *flags), 0)
+            for i in range(3):
+                prompt = (self.out/f'environment/{i:02d}/prompt.txt').read_text()
+                for cue in ('outcome=unknown', 'native_input_unacknowledged', 'transportStatus=sent',
+                            '随附截图和 AX', '只读 observe', '确认预期变化已完成', '绝不重放',
+                            'not_dispatched 表示未派发', '审批拒绝后停止', '不能报告 ready'):
+                    self.assertIn(cue, prompt)
+                self.assertNotIn('或失败即停', prompt)
+            for file in self.out.glob('T*/prompt.txt'):
+                self.assertNotIn('native_input_unacknowledged', file.read_text())
+
+    def test_command_disables_model_and_feature_delegation_for_the_current_process(self):
+        self.assertEqual(self.invoke('--dry-run', '--environment-device', 'phone',
+                                     '--profile', 'fixture', '--approve-for-me'), 0)
+        commands = list(self.out.rglob('command.example.json'))
+        self.assertEqual(len(commands), 5)
+        for file in commands:
+            args = json.loads(file.read_text())
+            overrides = [args[i+1] for i, arg in enumerate(args) if arg == '-c']
+            self.assertIn('agents.enabled=false', overrides)
+            self.assertIn('features.multi_agent=false', overrides)
+            self.assertIn('features.multi_agent_v2=false', overrides)
+            self.assertEqual(args[args.index('--profile')+1], 'fixture')
+            self.assertIn('--approve-for-me', args)
+
+    def environment_run(self, items, *, managed=True):
+        self.out.mkdir()
+        work = self.out/'work'
+        work.mkdir()
+        args = SimpleNamespace(codex='fixture', model='test', effort='low', profile=None, approve_for_me=False)
+        manager = Mock(cli=self.root/'cli', trace={'cli_version':'development'})
+        (self.out/'final.txt').write_text('environment: ready\nhandoff: safe')
+        events = [dict(type='thread.started', thread_id='thread'), dict(type='turn.started'),
+                  *items, dict(type='turn.completed')]
+        with patch.object(simple.tempfile, 'mkdtemp', return_value=str(work)), \
+             patch.object(simple.subprocess, 'Popen') as popen:
+            child = popen.return_value.__enter__.return_value
+            child.pid = 1
+            child.stdout = [(json.dumps(e)+'\n').encode() for e in events]
+            child.wait.return_value = 0
+            record = simple.run_case(args, self.out, 'test', 0,
+                                     manager=manager if managed else None, environment=True)
+        if managed:
+            manager.release.assert_called_once_with()
+        return record, manager
+
+    def test_child_wait_blocks_home_even_when_parent_reports_ready(self):
+        for phase, key in [('completed', 'wait'), ('started', 'answer'), ('updated', 'answer')]:
+            with self.subTest(phase=phase):
+                self.out = self.root/phase
+                record, manager = self.environment_run([
+                    dict(type='item.'+phase, item=dict(id=key, type='collab_tool_call', tool='wait')),
+                    dict(type='item.completed', item=dict(id='answer', type='agent_message',
+                                                          text='environment: ready\nhandoff: safe'))])
+                self.assertIn('collaboration', record['transport_error'])
+                self.assertFalse(record['continue_batch'])
+                self.assertFalse((self.out/'telemetry.json').exists())
+                manager.finish.assert_not_called()
+
+    def test_environment_final_must_match_event_before_home_or_handoff(self):
+        ready = 'environment: ready\nhandoff: safe'
+        blocked = 'environment: reset_blocked\nhandoff: uncertain'
+        for managed in (True, False):
+            for case, messages in [('missing', []), ('conflict', [blocked]), ('duplicate', [ready, ready]),
+                                   ('superseded', [ready, blocked]), ('valid', ['progress', ready])]:
+                with self.subTest(managed=managed, case=case):
+                    self.out = self.root/f'{managed}-{case}'
+                    record, manager = self.environment_run([
+                        dict(type='item.completed', item=dict(id=str(i), type='agent_message', text=msg))
+                        for i, msg in enumerate(messages)], managed=managed)
+                    self.assertEqual(record['continue_batch'], case == 'valid')
+                    self.assertEqual(manager.finish.call_count, int(managed and case == 'valid'))
+                    if case != 'valid':
+                        self.assertTrue(record['workspace_retained'])
+
+    def test_only_the_scored_agent_must_keep_the_draft(self):
+        for protocol, flags in [('v1', []), ('v2', ['--environment-device', 'phone'])]:
+            self.out = self.root/protocol
+            self.assertEqual(self.invoke('--dry-run', '--cases', 'T19', 'T06', 'T07', *flags), 0)
+            phases = [(self.out/f'environment/{i:02d}/prompt.txt').read_text() for i in range(4)]
+            for i, case in enumerate(('T19', 'T06', 'T07')):
+                spec = simple.isolation.load_specs()['tasks'][case]
+                task = next(self.out.glob(case+'-*/prompt.txt')).read_text()
+                self.assertIn(spec['constraints'], task)
+                self.assertNotIn(spec['reset'], task)
+                self.assertIn(spec['setup'], phases[i])
+                self.assertIn('setup_frames: '+case+' oN', phases[i])
+                self.assertIn(spec['reset'], phases[i+1])
+                self.assertIn('initial_state/', phases[i+1])
+                for prompt in phases:
+                    self.assertNotIn(spec['constraints'], prompt)
+                    self.assertNotIn('## 成功条件', prompt)
+                    self.assertNotIn('若已有旧测试草稿', prompt)
+                    self.assertIn('审批拒绝后停止', prompt)
+                    self.assertTrue(prompt.endswith('environment: ready\nhandoff: safe\n'))
+            self.assertNotIn('setup_frames', phases[-1])
+            self.assertNotIn('上题复原', phases[0])
+            self.assertIn('用例丙31', phases[1])
+            self.assertIn('TestGroup', phases[-1])
+
+    def test_operator_uses_frozen_test_data_without_scored_instructions(self):
+        task = '# T09 联系人\n新建名“测试乙”，电话“+1 202 555 0100”。\n## 成功条件\n“仅用于评分”'
+        phases = simple.isolation.prepare('fixture', {'T09-case': task}, self.out,
+                                          simple.isolation.load_specs()['tasks'])
+        for prompt in phases.values():
+            self.assertIn('测试乙', prompt)
+            self.assertIn('+1 202 555 0100', prompt)
+            self.assertNotIn('仅用于评分', prompt)
+            self.assertNotIn('新建名', prompt)
+
+    def test_setup_preserves_read_only_selection_without_asking_for_the_answer(self):
+        self.assertEqual(self.invoke('--dry-run', '--cases', 'T14', 'T15', 'T20'), 0)
+        prompts = [(self.out/f'environment/{i:02d}/prompt.txt').read_text() for i in range(3)]
+        self.assertIn('duolingo', prompts[0])
+        self.assertIn('第一篇至少含两张静态图片', prompts[0])
+        self.assertIn('苹果派做法', prompts[1])
+        self.assertIn('清晰食材或做法文字', prompts[1])
+        self.assertIn('空气炸锅苹果派', prompts[2])
+        self.assertIn('第二个查询结果中的第一篇', prompts[2])
+        for prompt in prompts:
+            self.assertNotIn('报告作者', prompt)
+
+    def test_environment_field_aliases_do_not_change_scored_handoff(self):
+        final = self.root/'final.txt'
+        for frames, state, handoff in [('setup_frames', 'environment', 'handoff'),
+                                       ('初态证据', '环境状态', '交接状态'),
+                                       ('初態證據', '環境狀態', '交接狀態'),
+                                       ('初態證據', '环境状态', '交接状态')]:
+            final.write_text(f'已核对\n**{frames}**：T12 o2 o4\n{state}: ready\n{handoff}: safe\n')
+            self.assertEqual(simple.agent_report(final, environment=True),
+                             dict(setup_frames='T12 o2 o4', environment='ready', handoff='safe'))
+            if handoff != '交接状态':
+                self.assertNotEqual(simple.agent_report(final).get('handoff'), 'safe')
+
+    def test_environment_fields_still_reject_ambiguous_or_incomplete_handoffs(self):
+        final = self.root/'final.txt'
+        ok = 'environment: ready\nhandoff: safe'
+        for body in ('交接狀態：uncertain\n'+ok, '环境状态：reset_blocked\n'+ok, ok+'\n附注',
+                     '-  handoff: uncertain\n'+ok, '1.  環境狀態：setup_blocked\n'+ok,
+                     'environment: ready\n附注\nhandoff: safe', 'handoff: safe\nenvironment: ready',
+                     '可能 environment: ready\nhandoff: safe', 'environment: ready\nhandoff: unsafe'):
+            final.write_text(body)
+            report = simple.agent_report(final, environment=True)
+            self.assertNotEqual((report.get('environment'), report.get('handoff')), ('ready', 'safe'), body)
+        final.write_text('初態證據：T12 o1\nsetup_frames: T12 o2\n'+ok)
+        record = dict(agent_report=simple.agent_report(final, environment=True))
+        with self.assertRaisesRegex(ValueError, 'invalid_setup_frames'):
+            simple.isolation.setup_evidence(self.root, record, 'T12', 'notes')
 
     def test_mcp_connection_rule_is_frozen_for_scored_tasks_only(self):
         tool = self.root/'tool'

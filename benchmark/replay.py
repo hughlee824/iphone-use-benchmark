@@ -10,7 +10,7 @@ from . import capture, diagnostics, dual, home_evidence, isolation, managed, tim
 from .evidence import save
 from .plan import SUITES, SCORING_VERSION, weighting, load_specs
 from .results import read_json, require, sha
-from .simple import agent_report
+from .simple import SINGLE_SESSION_OVERRIDES, agent_report
 
 
 def _csv(path):
@@ -18,8 +18,14 @@ def _csv(path):
         yield from csv.DictReader(stream)
 
 
-def _log(folder, session, scope, recorded):
-    ready, ready_us, counts = capture.event_metrics(folder, session)
+def _single_session(record):
+    # Historical runners did not disable delegation. Use the archived invocation.
+    command = record.get('command', [])
+    return all(option in command for option in SINGLE_SESSION_OVERRIDES)
+
+
+def _log(folder, session, scope, recorded, *, single_session=False):
+    ready, ready_us, counts = capture.event_metrics(folder, session, single_session=single_session)
     require(ready is not None, 'No unique answer in event log')
     path = folder / 'telemetry.json'
     stored = scope == 'mcp_service' and path.is_file()
@@ -76,7 +82,8 @@ def _check_app_queries(folder, record, labels, previous_app, cache):
     expected = set(targets.values()) | ({previous_app} if previous_app else set())
     # Older executors recorded only the set of expected bundles.
     bundles = trace['expected_apps']
-    require(trace.get('target_apps', targets) == targets and isinstance(bundles, list)
+    require(home_evidence.app_targets(trace.get('target_apps', targets)) == home_evidence.app_targets(targets)
+            and isinstance(bundles, list)
             and len(bundles) == len(expected) and set(bundles) == expected,
             'Application queries disagree with environment')
 
@@ -101,7 +108,7 @@ def _check_isolation(directory, records, identity, used, device):
         nonlocal previous_app, device, ended
         folder = directory / key
         expected = (batch if first else policy)['prompt_sha256'][key]
-        report = agent_report(folder / 'final.txt')
+        report = agent_report(folder / 'final.txt', environment=not first)
         start = datetime.fromisoformat(record['started_at'])
         finish = datetime.fromisoformat(record['ended_at'])
         require(start.tzinfo and finish.tzinfo and (ended is None or ended <= start) and start <= finish,
@@ -117,8 +124,7 @@ def _check_isolation(directory, records, identity, used, device):
         if first:
             home_evidence.check_scored_transport(folder, record)
         else:
-            ready, _, _ = capture.event_metrics(folder, sid, require_handoff=True)
-            require(ready is not None, 'Missing or conflicting environment final event')
+            capture.check_environment_handoff(folder, sid, single_session=_single_session(record))
             require(('executor' in record) == executor
                     and (not executor or record['executor']['cli_sha256'] == policy['cli_sha256']),
                     'Wrong isolation executor')
@@ -207,7 +213,8 @@ def load(root, reference):
         if identity is None:
             identity = current
         require(current == identity, 'Missing or mixed benchmark subjects or isolation policies')
-        times, facts = _log(folder, sid, reference['scope'], calls.pop((r, t), []))
+        times, facts = _log(folder, sid, reference['scope'], calls.pop((r, t), []),
+                            single_session=_single_session(session))
         require(times['answer_ready'] == round(float(result['answer_s']) * 1000), 'Delivery mismatch')
         row = dict(task_id=t, attempt_id=f'{t}-R{int(r):02d}', repetition=int(r),
                    app=catalog[t]['app'], success=result['verified_success'] == '1', timing_ms=times, **facts)

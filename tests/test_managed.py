@@ -102,8 +102,9 @@ class ManagedTests(unittest.TestCase):
         data = self.evidence(reply, ref, app)
         return subprocess.CompletedProcess(argv, int(not reply['ok']), json.dumps(data).encode())
 
-    def operate(self, session='control', generation='gen', rejected=False, already_open=False):
-        if already_open:
+    def operate(self, session='control', generation='gen', rejected=False, already_open=False, sent_tap=False,
+                tap_error='native_input_unacknowledged', tap_transport='sent'):
+        if already_open or sent_tap:
             self.initial_app = APP
         try:
             self.env.begin(self.workspace, self.record)
@@ -114,15 +115,27 @@ class ManagedTests(unittest.TestCase):
             if not already_open:
                 args = dict(session=session, cli_path=str(self.cli), evidence_dir=str(self.folder), bundle_id=APP)
                 item = dict(type='mcp_tool_call', id='call', server='iphone-use', tool='open', arguments=args)
+                if sent_tap:
+                    item['tool'] = 'tap'
+                    del args['bundle_id']
+                    args.update(reference='o1', x=10, y=20)
                 events.append(dict(type='item.started', item=item))
                 if rejected:
                     result = dict(status='failed', error=dict(message='This action was rejected by the user'), result=None)
                 else:
                     obs = dict(ok=True, result=dict(observation='o2', refs='current'))
                     action = dict(session='control', ok=True, outcome='completed', result=dict(bundleId=APP))
-                    reply = dict(ok=True, session='control', action=action, observation=obs)
+                    if sent_tap:
+                        action.update(ok=False, outcome='unknown', error=dict(code=tap_error),
+                                      result=dict(sourceObservationID='o1', afterObservationID='o2'))
+                        if tap_transport is not None:
+                            action['result']['transportStatus'] = tap_transport
+                        if tap_transport == 'sent':
+                            action['result']['contactReleaseQueued'] = True
+                    reply = dict(ok=not sent_tap, session='control', action=action, observation=obs)
                     data = self.evidence(reply, 'o2', APP, generation)
-                    result = dict(status='completed', result=dict(content=[dict(type='text', text=json.dumps(data))]))
+                    result = dict(status='failed' if sent_tap else 'completed',
+                                  result=dict(content=[dict(type='text', text=json.dumps(data))]))
                 events.append(dict(type='item.completed', item=dict(item, **result)))
             (self.session/'events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
             (self.session/'event-times.jsonl').write_text(''.join(
@@ -141,6 +154,30 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(data['action']['result']['sourceObservationID'], 'o2')
         (self.session/'evidence/o4/screenshot.png').write_bytes(b'changed')
         with self.assertRaises(ValueError):
+            managed.check(self.session, self.record)
+
+    def test_sent_tap_keeps_original_outcome_and_current_frame_for_home(self):
+        self.assertEqual(self.operate(sent_tap=True), ('phone', [APP, APP]))
+        self.assertEqual(self.calls.count('home'), 1)
+        self.assertNotIn('tap', self.calls)
+        tap = json.loads((self.session/'evidence/o2/receipt.json').read_text())
+        self.assertEqual(tap['action']['outcome'], 'unknown')
+        home = json.loads((self.session/'evidence/o3/receipt.json').read_text())
+        self.assertEqual(home['action']['result']['sourceObservationID'], 'o2')
+
+    def test_uncertain_input_with_valid_frame_stops_before_home_and_releases(self):
+        self.assert_blocked(sent_tap=True, tap_error='native_input_uncertain', tap_transport='uncertain')
+        self.assertEqual(self.calls[-1], 'disconnect')
+        self.assertTrue(self.env.trace['released'])
+
+    def test_unknown_input_requires_explicit_sent_transport(self):
+        self.assert_blocked(sent_tap=True, tap_transport=None)
+
+    def test_replay_rejects_other_unknown_errors_even_with_sent_transport(self):
+        self.operate(sent_tap=True)
+        events = self.session/'events.jsonl'
+        events.write_text(events.read_text().replace('native_input_unacknowledged', 'native_input_uncertain'))
+        with self.assertRaisesRegex(ValueError, 'unconfirmed_operator_action'):
             managed.check(self.session, self.record)
 
     def test_previous_index_is_bound_to_recorded_frames(self):

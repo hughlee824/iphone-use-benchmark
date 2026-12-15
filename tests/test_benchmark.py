@@ -165,6 +165,9 @@ if trigger == 'interrupt':
     os.kill(os.getppid(), signal.SIGINT)
 print(json.dumps({'type': 'thread.started', 'thread_id': str(uuid.uuid4())}), flush=True)
 print(json.dumps({'type': 'turn.started'}), flush=True)
+if trigger == 'delegated':
+    item = dict(type='collab_tool_call', id='wait', tool='wait', status='completed')
+    print(json.dumps(dict(type='item.completed', item=item)))
 if trigger == 'broken':
     print(json.dumps({'type': 'turn.failed'}))
     raise SystemExit(1)
@@ -224,6 +227,9 @@ if trigger != 'unfinished':
         self.assertEqual(first['agent_report'], dict(mode='standard', prewarm='enabled', frame_source='native',
                                                      preview_fallback='yes', handoff='safe'))
         self.assertFalse(first['iphone_use_config_changed'])
+        self.assertIn('agents.enabled=false', first['command'])
+        self.assertIn('features.multi_agent=false', first['command'])
+        self.assertIn('features.multi_agent_v2=false', first['command'])
         self.assertNotIn('--mode', first['command'])
         self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', first['command'])
         self.assertTrue(first['case'].startswith('T18-'))
@@ -234,6 +240,17 @@ if trigger != 'unfinished':
         self.assertEqual(out.stat().st_mode & 0o077, 0)
         self.batch('success', *flags, expected=1)
         self.assertEqual(json.loads((out / 'summary.json').read_text()), summary)
+
+    def test_collaboration_stops_before_scoring_or_starting_another_case(self):
+        out = self.batch('delegated', '--cases', 'T18', 'T19', expected=1)
+        first, second = sorted(out.glob('T*'))
+        record = json.loads((first/'session.json').read_text())
+        self.assertEqual(record['agent_report']['handoff'], 'safe')
+        self.assertEqual(record['status'], 'session_error')
+        self.assertIn('collaboration', record['transport_error'])
+        self.assertFalse(record['continue_batch'])
+        self.assertFalse((first/'telemetry.json').exists())
+        self.assertFalse((second/'session.json').exists())
 
     def test_stop_before_next_task(self):
         for case in ('broken', 'bytes', 'pending', 'unfinished', 'error', 'link', 'missing', 'uncertain',
@@ -259,6 +276,24 @@ if trigger != 'unfinished':
         for text in ('交接状态：uncertain\n交接状态：safe', '交接状态：safe\n未确认', '交接状态：unsafe'):
             final.write_text(text)
             self.assertNotEqual(simple_benchmark.agent_report(final).get('handoff'), 'safe')
+
+    def test_environment_unicode_spacing_cannot_hide_duplicate_fields(self):
+        final = self.root / 'final.txt'
+        ready = 'setup_frames: T18 o2\nenvironment: ready\nhandoff: safe'
+        for conflict, key, accepted in [('handoff\u3000：uncertain', 'handoff', 'safe'),
+                                        ('\u3000交接狀態：uncertain', 'handoff', 'safe'),
+                                        ('\u3000- **handoff**\u00a0: uncertain', 'handoff', 'safe'),
+                                        ('1.\u3000環境狀態：setup_blocked', 'environment', 'ready'),
+                                        ('environment\u00a0: reset_blocked', 'environment', 'ready'),
+                                        ('初態證據\u3000：T18 o1', 'setup_frames', 'T18 o2')]:
+            with self.subTest(conflict=conflict):
+                final.write_text(conflict + '\n' + ready)
+                report = simple_benchmark.agent_report(final, environment=True)
+                self.assertNotEqual(report[key], accepted)
+        final.write_text('環境狀態\u3000：ready\n交接状态\u00a0: safe')
+        self.assertEqual(simple_benchmark.agent_report(final, environment=True),
+                         dict(environment='ready', handoff='safe'))
+        self.assertNotEqual(simple_benchmark.agent_report(final)['handoff'], 'safe')
 
     def test_lock_excludes_other_batches(self):
         with patch.dict(os.environ, HOME=str(self.root)), evidence.live_lock():
