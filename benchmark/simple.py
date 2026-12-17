@@ -18,12 +18,12 @@ import threading
 import time
 
 if __package__:
-    from . import home_evidence, isolation, managed, runtime_identity
+    from . import home_evidence, isolation, managed, plan, runtime_identity
     from .capture import capture, check_environment_handoff, is_collaboration
     from .runtime_identity import RuntimeIdentity
     from .evidence import archive, live_lock, save
 else:
-    import home_evidence, isolation, managed, runtime_identity
+    import home_evidence, isolation, managed, plan, runtime_identity
     from capture import capture, check_environment_handoff, is_collaboration
     from runtime_identity import RuntimeIdentity
     from evidence import archive, live_lock, save
@@ -38,7 +38,7 @@ T14-instagram-carousel T15-rednote-read-image T16-safari-tabs T17-safari-find-se
 T18-settings-search T19-contacts-draft T20-rednote-refine-search T21-rednote-interact
 T22-instagram-interact T23-alibaba-compare T24-amazon-compare T25-wechat-send T26-whatsapp-send
 """.split()}
-EXTERNAL = {'T21', 'T22', 'T25', 'T26'}
+EXTERNAL = set(plan.EXTERNAL)
 CONTINUOUS = """从当前页面开始。前台可能是上一题的 App。若能保留旧草稿和其他数据且无未决操作，可直接切换到本题 App。
 进入目标后再核对账号、对象和任务初态。若切换会影响旧数据或目标初态不符，保留现场并停止。"""
 REPORT = """只操作本题授权的测试对象，已确认的事项无需重复询问。只有本轮明确授权且核实归属后，才可处理已有测试数据。
@@ -403,7 +403,10 @@ def run_case(args, directory, prompt, lock_fd, *, boundary=None, manager=None, t
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--cases', nargs='+', help='Task IDs in order, e.g. T01 T18. all is dry-run only')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--cases', nargs='+', help='Task IDs in order, e.g. T01 T18. all is dry-run only')
+    selection.add_argument('--suite', choices=[k for k, ids in plan.SUITES.items() if EXTERNAL.isdisjoint(ids)],
+                           help='Run the selected suite in catalog order')
     parser.add_argument('--allow-external', action='store_true', help='Allow explicitly selected comments/messages')
     parser.add_argument('--tool-prompt', type=Path,
                         default=Path(__file__).with_name('simple-tool.txt'))
@@ -419,7 +422,7 @@ def main():
     parser.add_argument('--approve-for-me', action='store_true')
     parser.add_argument('--dry-run', action='store_true', help='Freeze prompts and commands without starting Codex')
     args = parser.parse_args()
-    cases = args.cases or [key for key in TASKS if key not in EXTERNAL]
+    cases = args.cases or plan.SUITES[args.suite or 'real-world-22']
     if cases == ['all'] and args.dry_run:
         cases = list(TASKS)
     if len(set(cases)) != len(cases) or not set(cases) <= TASKS.keys():
@@ -446,6 +449,8 @@ def batch(args, cases, lock_fd):
     specs = isolation.load_specs()['tasks'] if policy is not None else {}
     if policy and isolation.task_scope(policy):
         tool += '\n' + isolation.task_scope(policy)
+    device_id = args.environment_device
+    prepared_drafts = isolation.WECHAT_DRAFTS.intersection(cases) if device_id else set()
     prompts, tasks = {}, {}
     for case in cases:
         key = TASKS[case]
@@ -453,17 +458,19 @@ def batch(args, cases, lock_fd):
         if not task.startswith('# ' + case + ' ') or '## 成功条件' not in task:
             raise ValueError(f'Invalid task: {key}')
         tasks[key] = task
-        start = isolation.start(specs[case]) if specs else CONTINUOUS
+        start = (isolation.start(specs[case], prepared_wechat_account=case in prepared_drafts)
+                 if specs else CONTINUOUS)
         prompts[key] = f'{tool}\n\n{start}\n{REPORT}\n\n{task}\n'
     args.codex = shutil.which(args.codex) or args.codex
     args.output = args.output.resolve()
-    device_id = args.environment_device
     protocol = managed.PROTOCOL if device_id else isolation.PROTOCOL
     operator = managed.INTRO if device_id else isolation.OPERATOR
     phases = isolation.prepare(policy, tasks, args.output, specs, operator=operator) if policy is not None else {}
     options = {}
     if phases:
-        options['isolation'] = dict(protocol=protocol, policy_sha256=isolation.policy_hash(policy, specs, protocol, operator),
+        policy_sha = isolation.policy_hash(policy, specs, protocol, operator,
+                                           prepared_wechat_account=bool(prepared_drafts))
+        options['isolation'] = dict(protocol=protocol, policy_sha256=policy_sha,
                                     prompt_sha256={k: digest(v) for k, v in phases.items()})
     if device_id and not args.dry_run:
         cli = Path(os.environ.get('IPHONE_USE_CLI', ''))
