@@ -43,15 +43,16 @@ class IsolationTests(unittest.TestCase):
         return [([case], b'image')]
 
     def session(self, args, directory, prompt, lock, *, boundary=None, target=None, initial=None,
-                environment=False):
+                environment=False, manager=None):
         self.assertEqual(environment, boundary is None)
         key = directory.name.split('-')[0]
         self.order.append(key)
         self.selections.append((key, target, initial))
-        self.assertEqual(target, 'phone')
-        self.assertIn('target.json', prompt)
+        self.assertEqual(manager.device if manager else target, 'phone')
+        self.assertIn('environment.json' if manager else 'target.json', prompt)
         self.assertEqual(prompt, (directory/'prompt.txt').read_text())
-        self.assertEqual(len(list(self.out.rglob('prompt.txt'))), 5)
+        batch = json.loads((self.out/'batch.json').read_text())
+        self.assertEqual(len(list(self.out.rglob('prompt.txt'))), 2 * len(batch['tasks']) + 1)
         record = dict(session_id=key, continue_batch=True, elapsed_s=3 if boundary else 100,
                       status='session_completed', iphone_use_config_changed=False, runtime_identity=dict(plugin=None, cli_version=None, cli_sha256=None))
         if boundary:
@@ -60,6 +61,8 @@ class IsolationTests(unittest.TestCase):
             self.assertNotIn('前台可能是上一题', prompt)
             self.assertIn('主屏幕独立开始', prompt)
         else:
+            if manager:
+                record['executor'] = manager.trace
             self.assertIn('PRIVATE TEST SCOPE', prompt)
             marker = self.markers.get(key, '环境状态：ready')
             (directory/'final.txt').write_text(marker+'\n交接状态：safe')
@@ -69,8 +72,11 @@ class IsolationTests(unittest.TestCase):
         return record
 
     def invoke(self, *flags):
-        argv = ['simple.py', '--output', str(self.out), '--isolation-prompt', str(self.policy),
-                '--cases', 'T19', 'T01', *flags]
+        argv = ['simple.py', '--output', str(self.out), '--isolation-prompt', str(self.policy)]
+        if '--cases' not in flags and '--suite' not in flags:
+            argv.extend(['--cases', 'T19', 'T01'])
+        argv.extend(flags)
+
         def check(directory, result, *, first):
             self.assertEqual(first, directory.name.startswith('T'))
             return self.devices.get(directory.name.split('-')[0], 'phone'), ['test-app']
@@ -299,7 +305,84 @@ class IsolationTests(unittest.TestCase):
         for key in batch['isolation']['prompt_sha256']:
             self.assertNotIn(rule, (self.out/key/'prompt.txt').read_text())
 
-    def test_managed_boundary_is_distinct_and_does_not_change_scored_prompts(self):
+    def test_managed_core_runs_one_batch_with_separate_environment_time(self):
+        cases = simple.plan.SUITES['core-15']
+        with patch.dict(os.environ, IPHONE_USE_CLI=sys.executable):
+            self.assertEqual(self.invoke('--suite', 'core-15', '--environment-device', 'phone'), 0)
+        expected = ['00']
+        for i, case in enumerate(cases, 1):
+            expected.extend([case, f'{i:02d}'])
+        self.assertEqual(self.order, expected)
+        data = self.summary()
+        self.assertEqual([r['elapsed_s'] for r in data['results']], [3] * 15)
+        self.assertEqual([r['elapsed_s'] for r in data['environment']], [100] * 16)
+        policy = json.loads((self.out/'batch.json').read_text())['isolation']['policy_sha256']
+        for i, result in enumerate(data['results']):
+            boundary = result['isolation']
+            self.assertEqual(boundary['policy_sha256'], policy)
+            self.assertEqual((boundary['before'], boundary['after'], boundary['status']),
+                             (f'{i:02d}', f'{i+1:02d}', 'complete'))
+
+    def test_only_managed_wechat_drafts_delegate_account_check(self):
+        flags = ('--dry-run', '--suite', 'core-15')
+        self.assertEqual(self.invoke(*flags), 0)
+        original = self.out
+        self.out = self.root/'managed'
+        self.assertEqual(self.invoke(*flags, '--environment-device', 'phone'), 0)
+        specs = simple.isolation.load_specs()['tasks']
+        for i, case in enumerate(simple.plan.SUITES['core-15']):
+            key = simple.TASKS[case]
+            before, after = [(d/key/'prompt.txt').read_text() for d in (original, self.out)]
+            self.assertIn('重新核对账号、对象及初态', before)
+            if case not in {'T06', 'T08'}:
+                self.assertEqual(after, before, case)
+                continue
+            setup = (self.out/f'environment/{i:02d}/prompt.txt').read_text()
+            reset = (self.out/f'environment/{i+1:02d}/prompt.txt').read_text()
+            self.assertIn(specs[case]['setup'], setup)
+            self.assertIn('setup_frames: '+case+' oN', setup)
+            self.assertIn(specs[case]['reset'], reset)
+            self.assertNotIn('重新核对账号、对象及初态', after)
+            self.assertNotIn(specs[case]['setup'], after)
+            self.assertNotIn('PRIVATE TEST SCOPE', after)
+            for rule in ('环境准备阶段负责核对', '核对当前已登录', '目标为“测试群”', '输入框为空',
+                         '切号迹象', '身份不明', '已有草稿', '不能按题面覆盖旧数据',
+                         specs[case]['constraints'], '审批拒绝时停止', '绝不重发'):
+                self.assertIn(rule, after)
+            self.assertEqual(before.split('## 任务')[-1], after.split('## 任务')[-1])
+
+    def test_managed_account_policy_follows_selected_cases_not_order(self):
+        def freeze(name, *cases):
+            self.out = self.root/name
+            self.assertEqual(self.invoke('--dry-run', '--environment-device', 'phone', '--cases', *cases), 0)
+            batch = json.loads((self.out/'batch.json').read_text())
+            self.assertEqual(batch['tasks'], [simple.TASKS[c] for c in cases])
+            return batch['isolation']['policy_sha256'], batch['prompt_sha256']
+
+        normal, prompts = freeze('normal', 'T10', 'T07')
+        mixed, all_prompts = freeze('mixed', 'T08', 'T10', 'T06', 'T07')
+        self.assertNotEqual(normal, mixed)
+        self.assertEqual((mixed, all_prompts), freeze('reversed', 'T07', 'T06', 'T10', 'T08'))
+        for case in ('T06', 'T08'):
+            policy, draft = freeze(case, case)
+            self.assertEqual(policy, mixed)
+            prompts.update(draft)
+        self.assertEqual(prompts, all_prompts)
+
+    def test_missing_wechat_setup_stops_mixed_batch_before_input(self):
+        self.setup['T06'] = True
+        with patch.dict(os.environ, IPHONE_USE_CLI=sys.executable):
+            self.assertEqual(self.invoke('--cases', 'T10', 'T06', 'T08', '--environment-device', 'phone'), 1)
+        self.assertEqual(self.order, ['00', 'T10', '01'])
+        self.assertEqual(self.summary()['results'][0]['isolation']['status'], 'environment_blocked')
+
+    def test_suite_cannot_mix_with_explicit_cases_or_select_external_actions(self):
+        for flags in [('--suite', 'core-15', '--cases', 'T01'), ('--suite', 'external-4', '--allow-external')]:
+            with patch.object(sys, 'stderr', StringIO()), self.assertRaises(SystemExit):
+                self.invoke('--dry-run', *flags)
+            self.assertFalse(self.out.exists())
+
+    def test_managed_boundary_preserves_non_draft_prompts(self):
         self.assertEqual(self.invoke('--dry-run'), 0)
         original = json.loads((self.out/'batch.json').read_text())
         self.out = self.root/'managed'

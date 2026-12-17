@@ -76,7 +76,15 @@ def task_scope(policy):
     return '\n'.join(line for line in policy.splitlines() if line.startswith(('任务范围：', '任务范围:')))
 
 
-def start(spec):
+# Only managed setup can take over the account check for these two drafts.
+WECHAT_DRAFTS = frozenset({'T06', 'T08'})
+WECHAT_DRAFT_START = """微信专用测试账号归属由本题环境准备阶段负责核对。进入微信后，核对当前已登录、目标为“测试群”且输入框为空。
+这些事实明确时无需另查账号。发现切号迹象、身份不明、已有草稿或初态不符时停止，不能按题面覆盖旧数据。"""
+
+
+def start(spec, *, prepared_wechat_account=False):
+    if prepared_wechat_account:
+        return START + '\n' + WECHAT_DRAFT_START + '\n' + spec['constraints']
     return (START + '\n进入目标 App 后重新核对账号、对象及初态，不能只凭上轮准备结果操作。'
             '遇到同名旧数据、已有草稿或初态不符时停止，不能按题面覆盖旧数据。\n'
             + spec['setup'] + spec['constraints'])
@@ -131,12 +139,14 @@ def ready(directory, record, *, first, device, used, previous_app):
     return current, apps[-1] if first and apps else None
 
 
-def policy_hash(policy, spec, protocol=PROTOCOL, operator=OPERATOR):
+def policy_hash(policy, spec, protocol=PROTOCOL, operator=OPERATOR, *, prepared_wechat_account=False):
     # Include the setup/reset rules, but not per-run paths or the task order.
     rules = {k: [v['setup'], v['reset'], v['constraints']] for k, v in spec.items()}
-    data = json.dumps([protocol, START, operator, SCOPE, SETUP, SETUP_TARGETS, RESET, FOOTER, FINAL_FOOTER,
-                       policy, rules],
-                      ensure_ascii=False, sort_keys=True)
+    fields = [protocol, START, operator, SCOPE, SETUP, SETUP_TARGETS, RESET, FOOTER, FINAL_FOOTER,
+              policy, rules]
+    if prepared_wechat_account:
+        fields.append(WECHAT_DRAFT_START)
+    data = json.dumps(fields, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()
 
 

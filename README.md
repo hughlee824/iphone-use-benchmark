@@ -57,7 +57,8 @@ python3 benchmark/simple.py --cases T01 T18 \
   --output .local/device-tasks/run-01
 ```
 
-- 省略 `--cases` 时运行 22 项。T21、T22 会在真实帖子上互动并公开评论，T25、T26 会向群聊发送消息。仅在获得对应授权后，用 `--cases` 点名并加 `--allow-external`。真机执行不接受 `--cases all`。
+- 用 `--suite` 按[任务集](docs/protocol.md#选择任务集)顺序运行 `pilot-6`、`core-15` 或 `real-world-22`。自定顺序时改用 `--cases`。两者都省略时运行 22 项。
+- T21、T22 会在真实帖子上互动并公开评论，T25、T26 会向群聊发送消息。仅在获得对应授权后，用 `--cases` 点名并加 `--allow-external`。真机执行不接受 `--cases all`。
 - 用 `--codex`、`--model`、`--effort`、`--profile` 选择 CLI 和会话参数。`--approve-for-me` 控制 Codex 的审批方式，不授予对外互动权限。
 - 评测时只计量当前会话的工具调用。执行器为每个做题和环境会话关闭子 Agent 委派，保留原有审批方式和全局配置。
 - 默认使用[iphone-use 工具说明](benchmark/simple-tool.txt)。`--tool-prompt` 仅替换说明前缀，共用操作指引、报告要求和任务正文仍会保留。执行器沿用现有插件和配置，不切换控制模式。
@@ -79,12 +80,14 @@ python3 benchmark/simple.py --cases T19 T01 --isolation-prompt .local/environmen
 
 环境会话使用自己的工具说明，不读取 `--tool-prompt`。上例中，环境 Agent 先核对通讯录初态，两题之间核对并复原本轮草稿，再核对备忘录初态，末题后复原本轮便笺。准备时选出的初态截图和辅助功能（AX）节点只交给下一次环境会话复核。做题 Agent 从主屏新建连接，自行核对目标和初态。建连、观察、控制和断开都须通过 iphone-use MCP。环境耗时单列，详见[隔离约定](docs/protocol.md#主屏隔离与连续任务)。
 
-使用 USB 连接的 Standard 设备可选 `home-v2`，将固定步骤交给执行器。此时必须指定 `IPHONE_USE_CLI` 的绝对路径。将 `DEVICE_ID` 设为核实过的测试设备 ID。私有说明只写业务范围和复原条件，不要再要求环境 Agent 建连、按 Home 或断开。先用新目录预览。
+使用 USB 连接的 Standard 设备可选 `home-v2`，将固定步骤交给执行器。此时必须指定 `IPHONE_USE_CLI` 的绝对路径。将 `DEVICE_ID` 设为核实过的测试设备 ID。私有说明只写业务范围和复原条件，不要再要求环境 Agent 建连、按 Home 或断开。以下命令预览完整 Core 15 的 15 道题和 16 次环境会话。
 
 ```sh
-python3 benchmark/simple.py --cases T19 T01 --isolation-prompt .local/environment.txt \
+python3 benchmark/simple.py --suite core-15 --isolation-prompt .local/environment.txt \
   --environment-device "$DEVICE_ID" --dry-run --output .local/device-tasks/managed-preview
 ```
+
+去掉 `--dry-run` 并换一个新输出目录即可整批执行。仅在 `home-v2` 下，T06、T08 由环境 Agent 核对微信专用测试账号归属，做题 Agent 仍须确认已登录、目标为“测试群”且输入框为空。两题无需单独运行。其他题的核验职责不变。
 
 执行器处理设备核验、建连、首图、应用查询、回主屏、独立观察和释放。环境 Agent 负责核实账户、对象归属、是否需要切换 App 以及复原结果。计分任务仍自己建连。两种隔离协议的结果分开统计。
 
